@@ -365,7 +365,7 @@ function calView() {
   const strip = Array.from({ length: 7 }, (_, i) => addDays(ws, i)).map((d) =>
     `<button class="wd ${d === today ? 'today' : ''} ${d === calSel && d !== today ? 'sel' : ''}" data-act="cday" data-d="${d}"><small>${DSHORT[K.parseYmd(d).getDay()]}</small><b>${+d.slice(8)}</b>${dayDots(d)}</button>`).join('');
   let list = dayCard(calSel, true);
-  for (let i = 1, shown = 0; i <= 45 && shown < 8; i++) { const c = dayCard(addDays(calSel, i), false); if (c) { list += c; shown++; } }
+  for (let i = 1, shown = 0; i <= 366 && shown < 8; i++) { const c = dayCard(addDays(calSel, i), false); if (c) { list += c; shown++; } }
   const nToday = dayItems(today).evs.length;
   const sd = K.parseYmd(calSel);
   return `${hdr}
@@ -373,15 +373,32 @@ function calView() {
   ${seg}<section class="card"><div class="wk"><button class="wnav" data-act="cweek" data-n="-7" aria-label="Предишна седмица">‹</button>${strip}<button class="wnav" data-act="cweek" data-n="7" aria-label="Следваща седмица">›</button></div></section>
   ${list}${fab}`;
 }
-function calTileLine() {
-  const now = new Date(), today = ymd(now), t = hhmm(now);
-  const evs = dayItems(today, cfg.me).evs, hol = K.holidayOn(today);
-  const next = evs.find((e) => !e.all_day && (e.end_time || e.start_time || '') >= t);
-  if (next) return `<b>${esc(next.start_time)} ${esc(next.title)}</b>${evs.length > 1 ? ` · още ${evs.length - 1}` : ''}`;
-  if (evs.length) return `<b>${esc(evs[0].title)}</b>`;
-  if (hol) return esc(hol);
-  const tm = dayItems(addDays(today, 1), cfg.me).evs;
-  return tm.length ? `Утре: <b>${esc(tm[0].start_time ? tm[0].start_time + ' ' : '')}${esc(tm[0].title)}</b>` : 'Нищо днес';
+/** Upcoming events and open dated tasks on day d (on today: only what has not passed yet). */
+function itemsOn(d, from = new Date(), who = 'all') {
+  const { evs, tasks } = dayItems(d, who), t = hhmm(from), isToday = d === ymd(from);
+  return evs.map((e) => ({ d, time: e.all_day ? '' : e.start_time || '', end: e.end_time || '', title: e.title }))
+    .concat(tasks.filter((x) => !x.done).map((x) => ({ d, time: x.due_time || '', end: '', title: x.title.replace(/@(асен|галя|крисия|всички)\s*/gi, '') })))
+    .filter((x) => !isToday || !x.time || (x.end || x.time) >= t)
+    .sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+}
+/** First upcoming item after today (searches up to a year ahead). */
+function nextItem(from = new Date(), who = 'all') {
+  const today = ymd(from);
+  for (let i = 1; i <= 366; i++) { const l = itemsOn(addDays(today, i), from, who); if (l.length) return l[0]; }
+  return null;
+}
+function whenLabel(d, from = new Date()) {
+  const diff = K.dayDiff(ymd(from), d), x = K.parseYmd(d);
+  if (diff === 0) return 'днес'; if (diff === 1) return 'утре';
+  return `${DSHORT[x.getDay()]}, ${pad2(x.getDate())}.${pad2(x.getMonth() + 1)}${x.getFullYear() !== from.getFullYear() ? '.' + x.getFullYear() : ''}`;
+}
+function calTileLine(now = new Date()) {
+  const today = ymd(now), list = itemsOn(today, now), hol = K.holidayOn(today);
+  const first = list.find((x) => x.time) || list[0];
+  const todayLine = first ? `Днес: <b>${first.time ? esc(first.time) + ' ' : ''}${esc(first.title)}</b>${list.length > 1 ? ` · още ${list.length - 1}` : ''}`
+    : hol ? `Днес: ${esc(hol)}` : 'Днес нищо';
+  const nx = nextItem(now);
+  return todayLine + (nx ? `<br><span class="nextl">Следващо: <b>${esc(whenLabel(nx.d, now))}${nx.time ? ' ' + esc(nx.time) : ''} · ${esc(nx.title)}</b></span>` : '');
 }
 function eventSheet(orig, day) {
   const today = ymd(new Date()), tomorrow = addDays(today, 1);
@@ -1237,6 +1254,6 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW && !reloaded && !$('.sheet')) { reloaded = true; location.reload(); } });
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((r) => r.update()).catch(() => {});
 }
-window.__vk = { pushState, toggleNoteLine, dayItems, get calSel() { return calSel; }, b64ToBytes, parseEntry, detectAssignee, taskState, dueLabel, nextDue, addMonth, get data() { return data; }, cfg }; // for tests
+window.__vk = { pushState, nextItem, calTileLine, toggleNoteLine, dayItems, get calSel() { return calSel; }, b64ToBytes, parseEntry, detectAssignee, taskState, dueLabel, nextDue, addMonth, get data() { return data; }, cfg }; // for tests
 start();
 })();
