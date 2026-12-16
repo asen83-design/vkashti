@@ -306,7 +306,7 @@ function dayTitle(d) {
   return diff === 0 ? `ДНЕС · ${name}` : diff === 1 ? `УТРЕ · ${name}` : name;
 }
 function evRow(e) {
-  const sub = [WHO[e.person], e.repeat && e.repeat !== 'none' ? `↻ ${REPEAT_EV_SHORT[e.repeat]}` : '', e.remind_min != null ? `🔔 ${remindLabel(e.remind_min)}` : '']
+  const sub = [WHO[e.person], e.created_by && !PEOPLE[e.created_by] ? `🤖 ${e.created_by}` : '', e.repeat && e.repeat !== 'none' ? `↻ ${REPEAT_EV_SHORT[e.repeat]}` : '', e.remind_min != null ? `🔔 ${remindLabel(e.remind_min)}` : '']
     .filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join('');
   if (e.all_day) {
     return `<button class="allday" data-act="eedit" data-id="${esc(e.id)}"><i class="adot" style="background:${PCOLOR[e.person]}"></i><b>${esc(e.title)}</b><small>${sub}</small></button>`;
@@ -409,7 +409,7 @@ function eventSheet(orig, day) {
     <div class="chs red">${REMIND.map(([v, l]) => `<button class="${e.remind_min === v ? 'on' : ''}" data-rem="${v}">${l}</button>`).join('')}</div>
     <div class="grp">Повтаряне</div>
     <div class="chs red">${Object.entries(REPEAT_EV).map(([k, l]) => `<button class="${e.repeat === k ? 'on' : ''}" data-rep="${k}">${l}</button>`).join('')}</div>
-    ${orig ? `<p class="note">Добавено от ${esc(WHO[e.created_by] || '—')} · ${esc(ago(e.created_at))}</p>` : ''}
+    ${orig ? `<p class="note">Добавено от ${esc(WHO[e.created_by] || e.created_by || '—')} · ${esc(ago(e.created_at))}</p>` : ''}
     <div class="row">${orig ? '<button class="pill danger" data-del>Изтрий</button>' : ''}<button class="pill" data-save style="flex:2">${orig ? 'Запази' : 'Добави в календара'}</button></div>`;
   openSheet(`<div class="esheet">${draw()}</div>`, (sh) => {
     const box = $('.esheet', sh);
@@ -584,7 +584,7 @@ function shopView() {
 
 function itemRow(i) {
   const by = PEOPLE[i.added_by];
-  const sub = [i.note, i.done ? `${PEOPLE[i.done_by]?.name || ''} · ${ago(i.done_at)}` : (by && i.added_by !== cfg.me ? `${by.name} · ${ago(i.created_at)}` : '')].filter(Boolean).join(' · ');
+  const sub = [i.note, i.done ? `${PEOPLE[i.done_by]?.name || (i.done_by ? '🤖 ' + i.done_by : '')} · ${ago(i.done_at)}` : (by && i.added_by !== cfg.me ? `${by.name} · ${ago(i.created_at)}` : !by && i.added_by ? `🤖 ${i.added_by} · ${ago(i.created_at)}` : '')].filter(Boolean).join(' · ');
   return `<div class="it ${i.done ? 'done' : ''}">
     <button class="box ${i.done ? 'ck' : ''}" data-act="check" data-id="${esc(i.id)}" aria-label="${i.done ? 'Върни' : 'Купено'}: ${esc(i.name)}"></button>
     <button class="nm" data-act="edit" data-id="${esc(i.id)}" style="text-align:left"><span>${esc(i.name)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}</button>
@@ -624,6 +624,7 @@ function taskRow(t, now) {
   const tags = [];
   if (st !== 'done' && t.due_date) tags.push(`<span class="tag ${st === 'late' ? 'late' : 'when'}">${esc(dueLabel(t, now))}</span>`);
   if (t.repeat && t.repeat !== 'none') tags.push(`<span class="tag when">↻ ${REPEAT_SHORT[t.repeat]}</span>`);
+  if (t.created_by && !PEOPLE[t.created_by] && st !== 'done') tags.push(`<span class="tag bot">🤖 ${esc(t.created_by)}</span>`);
   if (st !== 'done') {
     const mentioned = /@(асен|галя|крисия|всички)/i.test(t.title);
     if (mentioned && t.created_by && t.created_by !== cfg.me) tags.push(`<span class="tag who ${PEOPLE[t.created_by]?.cls || ''}">от ${esc(WHO[t.created_by] || '')}</span>`);
@@ -657,7 +658,7 @@ function taskSheet(orig) {
       <span class="lbl2" style="margin-left:auto">Напомни</span><button class="sw ${t.remind ? 'on' : ''}" data-remind aria-label="Напомни"><i></i></button></div>` : ''}
     <div class="grp">Повтаряне</div>
     <div class="chs">${Object.entries(REPEAT).map(([k, l]) => `<button class="${t.repeat === k ? 'on' : ''}" data-rep="${k}">${l}</button>`).join('')}</div>
-    ${orig ? `<p class="note">Създадена от ${esc(WHO[t.created_by] || '—')} · ${esc(ago(t.created_at))}</p>` : ''}
+    ${orig ? `<p class="note">Създадена от ${esc(WHO[t.created_by] || t.created_by || '—')} · ${esc(ago(t.created_at))}</p>` : ''}
     <div class="row">${orig ? '<button class="pill danger" data-del>Изтрий</button>' : ''}<button class="pill" data-save style="flex:2">${orig ? 'Запази' : 'Добави задачата'}</button></div>`;
   openSheet(`<div class="tsheet">${draw()}</div>`, (sh) => {
     const box = $('.tsheet', sh);
@@ -784,7 +785,7 @@ function itemSheet(it) {
     <div class="fld"><label for="iq">Количество</label><input id="iq" value="${esc(it.qty)}" placeholder="напр. 2 л, 10 бр" maxlength="20"></div>
     <div class="fld"><label for="io">Бележка</label><input id="io" value="${esc(it.note)}" placeholder="напр. голямата торба" maxlength="80"></div>
     <div class="fld"><label>Магазин</label><button class="pill light" data-store style="display:flex;gap:8px;align-items:center">${logo(st(), 's18')}<span>${esc(st() ? st().name : 'Избери')}</span></button></div>
-    <p class="note">Добавено от ${esc(PEOPLE[it.added_by]?.name || '—')} · ${esc(ago(it.created_at))}</p>
+    <p class="note">Добавено от ${esc(PEOPLE[it.added_by]?.name || it.added_by || '—')} · ${esc(ago(it.created_at))}</p>
     <div class="row"><button class="pill danger" data-del>Изтрий</button><button class="pill" data-save>Запази</button></div>`, (sh) => {
     sh.addEventListener('click', (e) => {
       if (e.target.closest('[data-store]')) {
@@ -816,7 +817,8 @@ function whoSheet(first) {
       <div class="row" style="margin-top:10px">${s ? '<button class="pill light" data-invite>Покани семейството</button>' : '<button class="pill light" data-connect>Свържи</button>'}</div>
       <div class="grp" style="margin-top:22px">Известия</div>
       <p class="note">${{ on: 'Включени на това устройство.', off: 'Изключени.', denied: 'Забранени в настройките на телефона.', 'ios-install': 'На iPhone първо добави Вкъщи на началния екран.', unsupported: 'Браузърът не ги поддържа.', local: 'Първо свържи семейството.' }[pushState()]}</p>
-      ${['on', 'off', 'ios-install'].includes(pushState()) ? `<div class="row" style="margin-top:10px"><button class="pill light" data-act="${pushState() === 'on' ? 'push-off' : 'push-on'}">${pushState() === 'on' ? 'Изключи' : 'Включи известия'}</button></div>` : ''}`}
+      ${['on', 'off', 'ios-install'].includes(pushState()) ? `<div class="row" style="margin-top:10px"><button class="pill light" data-act="${pushState() === 'on' ? 'push-off' : 'push-on'}">${pushState() === 'on' ? 'Изключи' : 'Включи известия'}</button></div>` : ''}
+      ${s ? '<div class="grp" style="margin-top:22px">AI агенти</div><p class="note">Blue Boy (Muse) и други агенти с достъп до задачите, календара и покупките.</p><div class="row" style="margin-top:10px"><button class="pill light" data-act="agents">Управлявай агентите</button></div>' : ''}`}
     <div class="row"><button class="pill" data-ok ${me ? '' : 'disabled style="opacity:.4"'}>Готово</button></div>`, (sh) => {
     sh.addEventListener('click', async (e) => {
       const p = e.target.closest('[data-p]');
@@ -969,6 +971,77 @@ function pushBanner() {
     <button class="x" data-act="push-hide" aria-label="Скрий">✕</button></section>`;
 }
 
+// ================= AI agents (MCP) =================
+const agentUrl = () => (cfg.sync?.url || PROJECT.url) + '/functions/v1/agent';
+async function sha256hex(s) {
+  const b = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+function newAgentKey() {
+  const a = crypto.getRandomValues(new Uint8Array(32));
+  return 'vk_' + Array.from(a, (b) => 'abcdefghjkmnpqrstuvwxyz23456789ABCDEFGHJKLMNPQRSTUVWXYZ'[b % 55]).join('');
+}
+const musePrompt = (name) => `Create a Custom Connector for the "Вкъщи" remote MCP server and connect to it:
+- Name: Вкъщи
+- Transport: remote streamable HTTP
+- URL: ${agentUrl()}
+- Auth: API key sent in the x-vk-key header
+After connecting, call get_overview and tell me what is planned today. You are ${name}.`;
+async function copyText(t, ok) {
+  try { await navigator.clipboard.writeText(t); toast(ok); } catch { prompt('Копирай:', t); }
+}
+async function agentsSheet() {
+  if (!cfg.sync) { toast('Първо свържи семейството'); return whoSheet(false); }
+  openSheet('<div class="sh-h"><b>AI агенти</b></div><p class="note">Зареждам…</p>');
+  const r = await SupaBackend.client.from('agent_keys').select('id, name, scope, key_hint, created_at, last_used, revoked').eq('family', SupaBackend.family).order('created_at');
+  const keys = (r.data || []).filter((k) => !k.revoked);
+  openSheet(`<div class="sh-h"><b>AI агенти</b></div>
+    <p class="note">Агентите (напр. Blue Boy в Muse) виждат и добавят задачи, събития и покупки през MCP. Всеки агент има свой ключ, който може да спреш по всяко време.</p>
+    ${keys.length ? `<section class="card ak-list">${keys.map((k, i) => `${i ? '<div class="sep"></div>' : ''}<div class="ak">
+      <span class="ak-ic">🤖</span><div class="ak-t"><b>${esc(k.name)}</b><small>${k.scope === 'write' ? 'Чете и пише' : 'Само чете'} · …${esc(k.key_hint || '')} · ${k.last_used ? 'ползван ' + esc(ago(k.last_used)) : 'още не е ползван'}</small></div>
+      <button class="pill danger sm" data-revoke="${esc(k.id)}">Спри</button></div>`).join('')}</section>` : '<p class="note">Още няма свързани агенти.</p>'}
+    <div class="grp" style="margin-top:20px">Нов агент</div>
+    <div class="fld"><label for="an">Име</label><input id="an" value="${keys.some((k) => k.name === 'Blue Boy') ? '' : 'Blue Boy'}" maxlength="30" placeholder="напр. GPT Astra"></div>
+    <div class="chs" style="margin-top:10px"><button class="on" data-scope="write">Чете и пише</button><button data-scope="read">Само чете</button></div>
+    <div class="row"><button class="pill" data-mk style="flex:2">Създай ключ</button></div>`, (sh) => {
+    let scope = 'write';
+    sh.addEventListener('click', async (e) => {
+      const sc = e.target.closest('[data-scope]');
+      if (sc) { scope = sc.dataset.scope; sh.querySelectorAll('[data-scope]').forEach((b) => b.classList.toggle('on', b === sc)); }
+      const rv = e.target.closest('[data-revoke]');
+      if (rv) {
+        const x = await SupaBackend.client.from('agent_keys').update({ revoked: true }).eq('id', rv.dataset.revoke).eq('family', SupaBackend.family);
+        toast(x.error ? 'Неуспешно' : 'Ключът е спрян'); agentsSheet();
+      }
+      if (e.target.closest('[data-mk]')) {
+        const name = $('#an', sh).value.trim().replace(/\s+/g, ' ');
+        if (!name) return $('#an', sh).focus();
+        const key = newAgentKey();
+        const x = await SupaBackend.client.from('agent_keys').insert({ family: SupaBackend.family, name, scope, key_hash: await sha256hex(key), key_hint: key.slice(-4), created_by: cfg.me });
+        if (x.error) { console.warn(x.error); return toast('Неуспешно създаване на ключ'); }
+        keyShownSheet(name, scope, key);
+      }
+    });
+  });
+}
+function keyShownSheet(name, scope, key) {
+  openSheet(`<div class="sh-h"><b>Ключ за ${esc(name)}</b></div>
+    <p class="note"><b>Показва се само сега.</b> Копирай го и го постави в Muse, когато покаже бутона за ключ. Не го пращай в чат.</p>
+    <div class="keybox" id="kb">${esc(key)}</div>
+    <div class="row"><button class="pill" data-ck style="flex:2">Копирай ключа</button></div>
+    <div class="grp" style="margin-top:18px">Свързване в Muse</div>
+    <ol class="steps"><li>Отвори Muse и започни нов чат</li><li>Копирай съобщението по-долу и го прати</li>
+      <li>Muse ще покаже бутон за ключа — постави ключа и натисни <b>Add</b></li></ol>
+    <pre class="mprompt">${esc(musePrompt(name))}</pre>
+    <div class="row"><button class="pill light" data-cp style="flex:2">Копирай съобщението за Muse</button></div>
+    <div class="row"><button class="pill light" data-act="close-sheet">Готово</button></div>`, (sh) => {
+    sh.addEventListener('click', (e) => {
+      if (e.target.closest('[data-ck]')) copyText(key, 'Ключът е копиран');
+      if (e.target.closest('[data-cp]')) copyText(musePrompt(name), 'Съобщението е копирано');
+    });
+  });
+}
+
 // ================= events =================
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]'); if (!el) return;
@@ -995,6 +1068,7 @@ document.addEventListener('click', (e) => {
     calSel = calMonth === ymd(new Date()).slice(0, 7) ? ymd(new Date()) : `${calMonth}-01`; render(); }
   else if (act === 'new-event') eventSheet(null, calSel);
   else if (act === 'eedit') { const ev = data.events.find((x) => x.id === el.dataset.id); ev && eventSheet(ev); }
+  else if (act === 'agents') agentsSheet();
   else if (act === 'push-on') enablePush();
   else if (act === 'push-off') disablePush();
   else if (act === 'push-hide') { cfg.pushHide = true; saveCfg(); render(); }

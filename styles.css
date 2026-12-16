@@ -257,3 +257,11 @@ input,select{font:inherit;color:inherit}
 .chs.red button.on{background:var(--cal)}
 .sw.red.on{background:var(--cal)}
 .row2.times .tm2{flex:1;min-width:0;font-size:14px;padding:7px 8px}
+/* агенти */
+.tag.bot{background:rgba(18,20,23,.07);color:var(--ink2)}
+.ak-list{margin:12px 0 0;padding:4px}
+.ak{display:flex;align-items:center;gap:10px;padding:10px}
+.ak-ic{font-size:22px}
+.ak-t{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}.ak-t b{font:600 15px var(--text)}.ak-t small{font:500 12.5px var(--text);color:var(--ink3)}
+.keybox{margin-top:12px;padding:14px;border-radius:14px;background:#121417;color:#9FE8C8;font:600 14px/1.4 ui-monospace,Menlo,monospace;word-break:break-all;user-select:all}
+.mprompt{margin-top:8px;padding:12px;border-radius:14px;background:rgba(18,20,23,.06);font:500 12px/1.45 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-word;color:var(--ink2)}
