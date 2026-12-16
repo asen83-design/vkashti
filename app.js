@@ -418,6 +418,7 @@ function tasksView() {
   <div class="hdr"><button class="round-btn" data-act="go" data-to="home" aria-label="Назад">${ICON.back}</button><span class="sp"></span>${avatars('sm')}</div>
   <div class="title"><h1>Задачи</h1><small>${open ? plural(open, 'отворена', 'отворени') : 'Няма отворени'}${week ? ` · ${week} ${week === 1 ? 'свършена' : 'свършени'} тази седмица` : ''}</small></div>
   <nav class="seg">${filters.map(([k, l]) => `<button class="${taskFilter === k ? 'on' : ''}" data-act="tfilter" data-id="${k}">${k !== 'all' ? `<i class="dotp" style="background:var(--${{ a: 'asen', g: 'galya', k: 'krisia' }[k]})"></i>` : ''}${esc(l)}</button>`).join('')}</nav>
+  ${pushBanner()}
   ${sec('ЗАКЪСНЕЛИ', g.late)}${sec('ДНЕС', g.today)}${sec('ПРЕДСТОЯЩИ', g.later)}${sec('БЕЗ СРОК', g.nodate)}${sec('СВЪРШЕНИ ДНЕС', doneToday)}
   ${any ? '' : `<div class="empty"><b>Няма задачи</b>Натисни + и напиши например „@Крисия подреди си стаята“.</div>`}
   <button class="fab" data-act="new-task" aria-label="Нова задача">${ICON.plus}</button>`;
@@ -498,6 +499,7 @@ function taskSheet(orig) {
         t.title = $('#tt', box).value.trim().replace(/\s+/g, ' ');
         if (!t.title) { $('#tt', box).focus(); return; }
         upsertLocal('tasks', t); closeSheet();
+        if (!orig || orig.assignee !== t.assignee) notifyAssigned(t);
       }
     });
     box.addEventListener('keydown', (e) => { if (e.target.id === 'tt' && e.key === 'Enter') { e.preventDefault(); $('[data-save]', box).click(); } });
@@ -616,12 +618,15 @@ function whoSheet(first) {
     <div class="who">${['a', 'g', 'k'].map((p) => `<button data-p="${p}" class="${p === me ? 'on' : ''}">${avatar(p)}${esc(PEOPLE[p].name)}</button>`).join('')}</div>
     ${first ? '' : `<div class="grp" style="margin-top:22px">Синхронизация</div>
       <p class="note">${s ? `Свързано със семейството. ${esc(syncLabel())}` : 'Сега данните са само на това устройство.'}</p>
-      <div class="row" style="margin-top:10px">${s ? '<button class="pill light" data-invite>Покани семейството</button>' : '<button class="pill light" data-connect>Свържи</button>'}</div>`}
+      <div class="row" style="margin-top:10px">${s ? '<button class="pill light" data-invite>Покани семейството</button>' : '<button class="pill light" data-connect>Свържи</button>'}</div>
+      <div class="grp" style="margin-top:22px">Известия</div>
+      <p class="note">${{ on: 'Включени на това устройство.', off: 'Изключени.', denied: 'Забранени в настройките на телефона.', 'ios-install': 'На iPhone първо добави Вкъщи на началния екран.', unsupported: 'Браузърът не ги поддържа.', local: 'Първо свържи семейството.' }[pushState()]}</p>
+      ${['on', 'off', 'ios-install'].includes(pushState()) ? `<div class="row" style="margin-top:10px"><button class="pill light" data-act="${pushState() === 'on' ? 'push-off' : 'push-on'}">${pushState() === 'on' ? 'Изключи' : 'Включи известия'}</button></div>` : ''}`}
     <div class="row"><button class="pill" data-ok ${me ? '' : 'disabled style="opacity:.4"'}>Готово</button></div>`, (sh) => {
     sh.addEventListener('click', async (e) => {
       const p = e.target.closest('[data-p]');
       if (p) { me = p.dataset.p; sh.querySelectorAll('[data-p]').forEach((b) => b.classList.toggle('on', b === p)); const ok = $('[data-ok]', sh); ok.disabled = false; ok.style.opacity = 1; }
-      if (e.target.closest('[data-ok]') && me) { cfg.me = me; saveCfg(); closeSheet(); render(); }
+      if (e.target.closest('[data-ok]') && me) { const ch = cfg.me !== me; cfg.me = me; saveCfg(); closeSheet(); render(); if (ch) resyncPush(); }
       if (e.target.closest('[data-connect]')) connectSheet();
       if (e.target.closest('[data-invite]')) {
         const payload = cfg.sync.url === PROJECT.url && cfg.sync.key === PROJECT.key ? { family: cfg.sync.family } : cfg.sync;
@@ -689,6 +694,83 @@ function toast(msg, actLabel, act) {
   toastTimer = setTimeout(() => t.classList.remove('show'), actLabel ? 5000 : 2600);
 }
 
+
+// ================= notifications (Web Push) =================
+const fnUrl = () => (cfg.sync?.url || PROJECT.url) + '/functions/v1/push';
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+/** off | on | denied | ios-install | unsupported | local */
+function pushState() {
+  if (isIOS() && !standalone()) return 'ios-install';
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return 'unsupported';
+  if (Notification.permission === 'denied') return 'denied';
+  if (!cfg.sync) return 'local';
+  return cfg.pushOn && Notification.permission === 'granted' ? 'on' : 'off';
+}
+function b64ToBytes(b64) {
+  const s = atob((b64 + '='.repeat((4 - (b64.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(s, (c) => c.charCodeAt(0));
+}
+async function saveSub(sub) {
+  const j = sub.toJSON();
+  const r = await SupaBackend.client.from('push_subs').upsert({ endpoint: j.endpoint, family: SupaBackend.family, person: cfg.me, sub: j });
+  if (r.error) throw r.error;
+}
+async function enablePush() {
+  const st = pushState();
+  if (st === 'ios-install') return pushHelp();
+  if (st === 'local') { toast('Първо свържи семейството'); return whoSheet(false); }
+  if (st === 'unsupported') return toast('Този браузър не поддържа известия');
+  if (st === 'denied') return toast('Известията са забранени — разреши ги от настройките на телефона');
+  try {
+    if (await Notification.requestPermission() !== 'granted') return toast('Известията не са разрешени');
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const { key } = await (await fetch(fnUrl())).json();
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) });
+    }
+    await saveSub(sub);
+    cfg.pushOn = true; saveCfg(); render();
+    fetch(fnUrl(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'test', family: cfg.sync.family, by: cfg.me }) }).catch(() => {});
+    toast('Известията са включени ✓');
+  } catch (e) { console.warn(e); toast('Неуспешно включване на известията'); }
+}
+async function disablePush() {
+  try {
+    const reg = await navigator.serviceWorker.ready; const sub = await reg.pushManager.getSubscription();
+    if (sub) { await SupaBackend.client.from('push_subs').delete().eq('endpoint', sub.endpoint); await sub.unsubscribe(); }
+  } catch (e) { console.warn(e); }
+  cfg.pushOn = false; saveCfg(); render(); toast('Известията са изключени');
+}
+/** after switching person, the phone's subscription must point to the new person */
+async function resyncPush() {
+  if (pushState() !== 'on') return;
+  try { const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); sub && await saveSub(sub); } catch (e) { console.warn(e); }
+}
+function notifyAssigned(t) {
+  if (!cfg.sync || !t.assignee || t.assignee === cfg.me) return;
+  // wait until the row is saved, then ask the server to notify
+  setTimeout(() => fetch(fnUrl(), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'assigned', family: cfg.sync.family, id: t.id, by: cfg.me }) }).catch(() => {}), 1500);
+}
+function pushHelp() {
+  openSheet(`<div class="sh-h"><b>Известия на iPhone</b></div>
+    <p class="note">На iPhone известията работят, когато Вкъщи е добавено на началния екран:</p>
+    <ol class="steps"><li>Отвори сайта в <b>Safari</b></li><li>Натисни <b>Сподели</b> (квадратчето със стрелка)</li>
+    <li>Избери <b>Добави към началния екран</b></li><li>Отвори Вкъщи от иконата и натисни <b>Включи известия</b></li></ol>
+    <div class="row"><button class="pill" data-act="close-sheet">Разбрах</button></div>`);
+}
+function pushBanner() {
+  const st = pushState();
+  if (st === 'on' || st === 'unsupported' || st === 'local' || cfg.pushHide) return '';
+  const txt = st === 'ios-install' ? 'Добави Вкъщи на началния екран, за да получаваш напомняния'
+    : st === 'denied' ? 'Известията са забранени в настройките на телефона' : 'Получавай напомняния и нови задачи';
+  return `<section class="card pushb"><span class="bell">🔔</span><div class="pb-t"><b>Включи известия</b><small>${txt}</small></div>
+    ${st === 'denied' ? '' : `<button class="pill sm" data-act="push-on">${st === 'ios-install' ? 'Как?' : 'Включи'}</button>`}
+    <button class="x" data-act="push-hide" aria-label="Скрий">✕</button></section>`;
+}
+
 // ================= events =================
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]'); if (!el) return;
@@ -707,6 +789,9 @@ document.addEventListener('click', (e) => {
   else if (act === 'tcheck') toggleTask(el.dataset.id);
   else if (act === 'tedit') { const t = data.tasks.find((x) => x.id === el.dataset.id); t && taskSheet(t); }
   else if (act === 'new-task') taskSheet(null);
+  else if (act === 'push-on') enablePush();
+  else if (act === 'push-off') disablePush();
+  else if (act === 'push-hide') { cfg.pushHide = true; saveCfg(); render(); }
 });
 document.addEventListener('submit', (e) => {
   if (e.target.id !== 'add-form') return;
@@ -744,7 +829,7 @@ async function start() {
   } else { await LocalBackend.init(() => render()); render(); }
   housekeeping();
 }
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-window.__vk = { parseEntry, detectAssignee, taskState, dueLabel, nextDue, addMonth, get data() { return data; }, cfg }; // for tests
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {});
+window.__vk = { pushState, b64ToBytes, parseEntry, detectAssignee, taskState, dueLabel, nextDue, addMonth, get data() { return data; }, cfg }; // for tests
 start();
 })();

@@ -114,3 +114,7 @@ select cron.schedule('vk-remind', '* * * * *', $$
   select net.http_post(url := 'https://ohsqdqcqhzhuvsebdzof.supabase.co/functions/v1/push',
     body := '{"action":"due"}'::jsonb, headers := '{"Content-Type":"application/json"}'::jsonb)
 $$);
+
+-- сървърната функция (service_role) има нужда от достъп
+grant usage on schema public to service_role;
+grant select, insert, update, delete on public.tasks, public.push_subs, public.push_config to service_role;
