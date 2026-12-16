@@ -945,6 +945,7 @@ function whoSheet(first) {
       <div class="grp" style="margin-top:22px">Известия</div>
       <p class="note">${{ on: 'Включени на това устройство.', off: 'Изключени.', denied: 'Забранени в настройките на телефона.', 'ios-install': 'На iPhone първо добави Вкъщи на началния екран.', unsupported: 'Браузърът не ги поддържа.', local: 'Първо свържи семейството.' }[pushState()]}</p>
       ${['on', 'off', 'ios-install'].includes(pushState()) ? `<div class="row" style="margin-top:10px"><button class="pill light" data-act="${pushState() === 'on' ? 'push-off' : 'push-on'}">${pushState() === 'on' ? 'Изключи' : 'Включи известия'}</button></div>` : ''}
+      <div class="grp" style="margin-top:22px">Резервно копие</div><p class="note">Сваля задачите, събитията, бележките и пазаруването в един файл. Добре е веднъж в месеца.${cfg.lastBackup ? ` Последно: ${esc(ago(cfg.lastBackup))}.` : ''}</p><div class="row" style="margin-top:10px"><button class="pill light" data-act="backup">Изтегли резервно копие</button></div>
       ${s ? '<div class="grp" style="margin-top:22px">AI агенти</div><p class="note">Blue Boy (Muse) и други агенти с достъп до задачите, календара и покупките.</p><div class="row" style="margin-top:10px"><button class="pill light" data-act="agents">Управлявай агентите</button></div>' : ''}`}
     <div class="row"><button class="pill" data-ok ${me ? '' : 'disabled style="opacity:.4"'}>Готово</button></div>`, (sh) => {
     sh.addEventListener('click', async (e) => {
@@ -1171,6 +1172,18 @@ function keyShownSheet(name, scope, key) {
   });
 }
 
+/** Download everything of the family as one JSON file (kept on the phone/computer as a backup). */
+function downloadBackup() {
+  const pick = (arr, drop = []) => (arr || []).map((r) => { const o = { ...r }; for (const k of ['family', ...drop]) delete o[k]; return o; });
+  const out = { app: 'Вкъщи', version: 1, exported_at: nowIso(), exported_by: cfg.me,
+    stores: pick(data.stores), items: pick(data.items), tasks: pick(data.tasks), events: pick(data.events), notes: pick(data.notes) };
+  const blob = new Blob([JSON.stringify(out, null, 1)], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `vkashti-backup-${ymd(new Date())}.json`;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  cfg.lastBackup = nowIso(); saveCfg();
+  toast(`Копието е свалено: ${data.items.length + data.tasks.length + data.events.length + data.notes.length} записа`);
+}
+
 // ================= events =================
 document.addEventListener('input', (e) => {
   if (e.target.id !== 'nq') return;
@@ -1203,6 +1216,7 @@ document.addEventListener('click', (e) => {
   else if (act === 'new-event') eventSheet(null, calSel);
   else if (act === 'eedit') { const ev = data.events.find((x) => x.id === el.dataset.id); ev && eventSheet(ev); }
   else if (act === 'agents') agentsSheet();
+  else if (act === 'backup') downloadBackup();
   else if (act === 'new-note') noteSheet(null);
   else if (act === 'nopen') location.hash = 'note/' + encodeURIComponent(el.dataset.id);
   else if (act === 'nedit') { const n = data.notes.find((x) => x.id === el.dataset.id); n && noteSheet(n); }
