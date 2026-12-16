@@ -29,6 +29,9 @@ const DEFAULT_STORES = [
 const BUNDLED = new Set(['lidl.bg', 'kaufland.bg', 'billa.bg', 'tmarket.bg', 'fantastico.bg', 'metro.bg', 'dm-drogeriemarkt.bg', 'lillydrogerie.bg', 'subra.bg', 'praktiker.bg', 'mr-bricolage.bg', 'jysk.bg', 'technopolis.bg']);
 const COLORS = ['#0F6E6A', '#2F7BF6', '#F0569A', '#F5B819', '#FF8A1F', '#18B67A', '#8B5E3C', '#6B7A3A', '#7A4FD1', '#3A4352'];
 const DAY = 864e5;
+/** The family's Supabase project. The publishable key is meant to be public (Supabase: "can be safely shared publicly");
+ *  the data is protected by the family code + Row Level Security. */
+const PROJECT = { url: 'https://ohsqdqcqhzhuvsebdzof.supabase.co', key: 'sb_publishable_iTECMs1liPQX8YVjR7LwsA_ev7m7eRS' };
 
 // ================= helpers =================
 const $ = (s, r = document) => r.querySelector(s);
@@ -435,7 +438,8 @@ function whoSheet(first) {
       if (e.target.closest('[data-ok]') && me) { cfg.me = me; saveCfg(); closeSheet(); render(); }
       if (e.target.closest('[data-connect]')) connectSheet();
       if (e.target.closest('[data-invite]')) {
-        const link = `${location.origin}${location.pathname}#join=${btoa(unescape(encodeURIComponent(JSON.stringify(cfg.sync))))}`;
+        const payload = cfg.sync.url === PROJECT.url && cfg.sync.key === PROJECT.key ? { family: cfg.sync.family } : cfg.sync;
+        const link = `${location.origin}${location.pathname}#join=${btoa(unescape(encodeURIComponent(JSON.stringify(payload))))}`;
         try { await navigator.clipboard.writeText(link); toast('Линкът е копиран. Прати го на Галя и Крисия.'); }
         catch { prompt('Копирай този линк и го прати:', link); }
       }
@@ -444,12 +448,15 @@ function whoSheet(first) {
 }
 
 function connectSheet() {
+  const adv = !PROJECT.url;
   openSheet(`<div class="sh-h"><b>Свържи семейството</b></div>
-    <p class="note">Въвежда се веднъж, на един телефон. После с „Покани семейството“ пращаш линк на другите и те се свързват с едно докосване.</p>
-    <div class="fld"><label for="cu">Адрес на проекта (Supabase URL)</label><input id="cu" placeholder="https://xxxx.supabase.co" autocapitalize="off" inputmode="url"></div>
-    <div class="fld"><label for="ck">Публичен ключ (anon / publishable)</label><input id="ck" autocapitalize="off"></div>
+    <p class="note">Прави се веднъж, на един телефон. После с „Покани семейството“ пращаш линк на Галя и Крисия и те се свързват с едно докосване.</p>
     <div class="fld"><label for="cf">Семеен код</label><input id="cf" autocapitalize="off" value="${esc(randomCode())}">
-      <div class="hint">Пази го като парола — с него се влиза в общите данни.</div></div>
+      <div class="hint">Създаден е автоматично. Пази го като парола — с него се влиза в общите данни.</div></div>
+    <details ${adv ? 'open' : ''} style="margin-top:12px"><summary class="note" style="cursor:pointer">Друг сървър (за напреднали)</summary>
+      <div class="fld"><label for="cu">Supabase URL</label><input id="cu" value="${esc(PROJECT.url)}" autocapitalize="off" inputmode="url"></div>
+      <div class="fld"><label for="ck">Публичен ключ</label><input id="ck" value="${esc(PROJECT.key)}" autocapitalize="off"></div>
+    </details>
     <div class="row"><button class="pill light" data-cancel>Отказ</button><button class="pill" data-go>Свържи</button></div>`, (sh) => {
     sh.addEventListener('click', async (e) => {
       if (e.target.closest('[data-cancel]')) closeSheet();
@@ -529,7 +536,7 @@ setInterval(() => { if (!document.hidden && route === 'home') render(); }, 60_00
 
 async function join(code) {
   try {
-    const sync = JSON.parse(decodeURIComponent(escape(atob(code))));
+    const sync = { url: PROJECT.url, key: PROJECT.key, ...JSON.parse(decodeURIComponent(escape(atob(code)))) };
     history.replaceState(null, '', location.pathname + '#home'); route = 'home';
     if (await connect(sync, false) && !cfg.me) whoSheet(true);
   } catch { toast('Линкът за покана не е валиден'); }
