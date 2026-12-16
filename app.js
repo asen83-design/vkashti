@@ -72,9 +72,10 @@ function parseEntry(text) {
 // ================= state =================
 const cfg = LS.get('vk.cfg', { me: null, sync: null, lastStore: 'lidl', openDone: false });
 const saveCfg = () => LS.set('vk.cfg', cfg);
-let data = LS.get('vk.data', null) || { stores: DEFAULT_STORES.slice(), items: [], tasks: [], events: [] };
+let data = LS.get('vk.data', null) || { stores: DEFAULT_STORES.slice(), items: [], tasks: [], events: [], notes: [] };
 if (!data.tasks) data.tasks = [];
 if (!data.events) data.events = [];
+if (!data.notes) data.notes = [];
 let taskFilter = 'all';
 let route = location.hash.replace('#', '') || 'home';
 let filter = 'all';
@@ -112,6 +113,8 @@ const SupaBackend = {
     if (table === 'tasks') return { id: r.id, family: this.family, title: r.title, assignee: r.assignee, created_by: r.created_by, created_at: r.created_at,
       due_date: r.due_date || null, due_time: r.due_time || null, remind: !!r.remind, repeat: r.repeat || 'none', next_id: r.next_id || null,
       done: !!r.done, done_by: r.done_by || null, done_at: r.done_at || null, updated_at: nowIso() };
+    if (table === 'notes') return { id: r.id, family: this.family, title: r.title || '', body: r.body || '', color: r.color || 'yellow', pinned: !!r.pinned,
+      created_by: r.created_by, created_at: r.created_at, updated_by: r.updated_by || r.created_by, updated_at: nowIso() };
     if (table === 'events') return { id: r.id, family: this.family, title: r.title, person: r.person, date: r.date, all_day: !!r.all_day,
       start_time: r.start_time || null, end_time: r.end_time || null, remind_min: r.remind_min ?? null, repeat: r.repeat || 'none',
       created_by: r.created_by, created_at: r.created_at, updated_at: nowIso() };
@@ -120,23 +123,25 @@ const SupaBackend = {
   },
   async fetchAll() {
     await this.flush();
-    const [s, i, t, ev] = await Promise.all([
+    const [s, i, t, ev, nt] = await Promise.all([
       this.client.from('stores').select('*').eq('family', this.family),
       this.client.from('items').select('*').eq('family', this.family),
       this.client.from('tasks').select('*').eq('family', this.family),
       this.client.from('events').select('*').eq('family', this.family),
+      this.client.from('notes').select('*').eq('family', this.family),
     ]);
     if (s.error || i.error) throw (s.error || i.error);
     const tasks = t.error ? (console.warn('tasks', t.error), data.tasks) : t.data.map((r) => ({ ...r, due_time: r.due_time ? String(r.due_time).slice(0, 5) : null }));
     const hm = (x) => (x ? String(x).slice(0, 5) : null);
     const events = ev.error ? (console.warn('events', ev.error), data.events) : ev.data.map((r) => ({ ...r, start_time: hm(r.start_time), end_time: hm(r.end_time) }));
+    const notes = nt.error ? (console.warn('notes', nt.error), data.notes) : nt.data;
     let stores = s.data.map((r) => ({ ...r, domain: r.domain || '' }));
     if (!stores.length) { // first run for this family: seed the default stores
       stores = DEFAULT_STORES.slice();
       const r = await this.client.from('stores').upsert(stores.map((x) => this.toRow('stores', x)));
       if (r.error) throw r.error;
     }
-    return { stores, items: i.data, tasks, events };
+    return { stores, items: i.data, tasks, events, notes };
   },
   async run(op) {
     const q = op.kind === 'put'
@@ -171,7 +176,7 @@ async function refresh() {
     const pending = new Set(SupaBackend.queue.filter((o) => o.kind === 'put').map((o) => o.row.id));
     const keep = (arr, t) => arr.filter((r) => pending.has(r.id) && !fresh[t].some((x) => x.id === r.id));
     data = { stores: fresh.stores.concat(keep(data.stores, 'stores')), items: fresh.items.concat(keep(data.items, 'items')),
-      tasks: fresh.tasks.concat(keep(data.tasks, 'tasks')), events: fresh.events.concat(keep(data.events, 'events')) };
+      tasks: fresh.tasks.concat(keep(data.tasks, 'tasks')), events: fresh.events.concat(keep(data.events, 'events')), notes: fresh.notes.concat(keep(data.notes, 'notes')) };
     syncState = SupaBackend.queue.length ? 'offline' : 'online';
   } catch (e) { console.warn(e); syncState = navigator.onLine ? 'error' : 'offline'; }
   persist(); render();
@@ -463,6 +468,109 @@ function eventSheet(orig, day) {
   });
 }
 
+// ================= notes =================
+const NCOLORS = { yellow: '#FFF1A6', pink: '#FFD3E2', blue: '#CFE6FF', green: '#CFF2DA', orange: '#FFDDB5', violet: '#E3D7FF' };
+const ncolor = (c) => NCOLORS[c] || NCOLORS.yellow;
+/** small stable tilt per note, -2.5°…2.5° */
+const tilt = (id) => { let h = 0; for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) | 0; return ((Math.abs(h) % 11) - 5) / 2; };
+let noteQuery = '';
+const isCheck = (l) => /^\s*\[( |x|х)\]\s?/i.test(l);
+const isDone = (l) => /^\s*\[(x|х)\]/i.test(l);
+function noteBodyHtml(body, limit = 8) {
+  const lines = String(body || '').split('\n');
+  const shown = lines.slice(0, limit);
+  const html = shown.map((l, i) => isCheck(l)
+    ? `<span class="nck ${isDone(l) ? 'on' : ''}" data-line="${i}"><i></i>${esc(l.replace(/^\s*\[( |x|х)\]\s?/i, ''))}</span>`
+    : `<span class="nl">${esc(l) || '&nbsp;'}</span>`).join('');
+  return html + (lines.length > limit ? '<span class="nl more">…</span>' : '');
+}
+const noteSort = (a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || String(b.updated_at || b.created_at).localeCompare(String(a.updated_at || a.created_at));
+function noteCard(n) {
+  const checks = String(n.body || '').split('\n').filter(isCheck), done = checks.filter(isDone).length;
+  return `<article class="ncard" style="background:${ncolor(n.color)};--r:${tilt(n.id)}deg" data-act="nopen" data-id="${esc(n.id)}">
+    <i class="${n.pinned ? 'tack' : 'tape'}"></i>${n.title ? `<h4>${esc(n.title)}</h4>` : ''}
+    <div class="nbody">${noteBodyHtml(n.body, 6)}</div>
+    <footer>${checks.length ? `<span>${done}/${checks.length}</span>` : ''}<span>${esc(n.created_by && !PEOPLE[n.created_by] ? '🤖 ' + n.created_by : WHO[n.updated_by || n.created_by] || '')} · ${esc(ago(n.updated_at || n.created_at))}</span></footer>
+  </article>`;
+}
+function notesView() {
+  const q = noteQuery.trim().toLowerCase();
+  const list = data.notes.filter((n) => !q || (n.title + '\n' + n.body).toLowerCase().includes(q)).sort(noteSort);
+  const col = [[], []]; list.forEach((n, i) => col[i % 2].push(noteCard(n)));
+  return `
+  <div class="hdr"><button class="round-btn" data-act="go" data-to="home" aria-label="Назад">${ICON.back}</button><span class="sp"></span>${avatars('sm')}</div>
+  <div class="title"><h1>Бележки</h1><small>${data.notes.length ? plural(data.notes.length, 'бележка', 'бележки') : 'Още няма бележки'}</small></div>
+  <div class="nsearch"><input id="nq" type="search" placeholder="Търси в бележките…" value="${esc(noteQuery)}" autocomplete="off"></div>
+  ${list.length ? `<div class="board"><div class="ngrid"><div>${col[0].join('')}</div><div>${col[1].join('')}</div></div></div>`
+    : `<div class="empty"><b>${q ? 'Нищо не намерих' : 'Няма бележки'}</b>${q ? '' : 'Натисни + — рецепта, пароли за Wi-Fi на гости, списък за багаж. За чеклист започни реда с [ ].'}</div>`}
+  <button class="fab notes" data-act="new-note" aria-label="Нова бележка">${ICON.plus}</button>`;
+}
+function noteSheet(orig) {
+  const n = orig ? { ...orig } : { id: uid(), title: '', body: '', color: ['yellow', 'pink', 'blue', 'green', 'orange', 'violet'][Math.floor(Math.random() * 6)], pinned: false, created_by: cfg.me, created_at: nowIso() };
+  openSheet(`<div class="nsheet">
+    <div class="sh-h"><b>${orig ? 'Бележка' : 'Нова бележка'}</b><button class="pinb ${n.pinned ? 'on' : ''}" data-pin aria-label="Закачи">📌</button></div>
+    <input class="tin" id="nt" value="${esc(n.title)}" placeholder="Заглавие" maxlength="80" autocomplete="off">
+    <textarea class="nta" id="nb" placeholder="Текст… За чеклист започни реда с [ ]" rows="9">${esc(n.body)}</textarea>
+    <div class="nbar"><button class="pill light sm" data-addck>+ Чеклист ред</button>
+      <span class="ncols">${Object.entries(NCOLORS).map(([k, c]) => `<button class="nc ${n.color === k ? 'on' : ''}" data-col="${k}" style="background:${c}" aria-label="Цвят"></button>`).join('')}</span></div>
+    ${orig ? `<p class="note">Създадена от ${esc(WHO[n.created_by] || n.created_by || '—')} · ${esc(ago(n.created_at))}</p>` : ''}
+    <div class="row">${orig ? '<button class="pill danger" data-del>Изтрий</button>' : ''}<button class="pill" data-save style="flex:2">${orig ? 'Запази' : 'Добави бележката'}</button></div></div>`, (sh) => {
+    const ta = $('#nb', sh);
+    if (!orig) setTimeout(() => $('#nt', sh).focus(), 50);
+    sh.addEventListener('click', (e) => {
+      if (e.target.closest('[data-pin]')) { n.pinned = !n.pinned; e.target.closest('[data-pin]').classList.toggle('on', n.pinned); }
+      const c = e.target.closest('[data-col]');
+      if (c) { n.color = c.dataset.col; sh.querySelectorAll('[data-col]').forEach((b) => b.classList.toggle('on', b === c)); }
+      if (e.target.closest('[data-addck]')) {
+        const v = ta.value; ta.value = v + (v && !v.endsWith('\n') ? '\n' : '') + '[ ] '; ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+      }
+      if (e.target.closest('[data-del]')) {
+        const copy = { ...orig }; deleteLocal('notes', orig.id); closeSheet(); if (route.startsWith('note/')) location.hash = 'notes';
+        toast('Бележката е изтрита', 'Върни', () => upsertLocal('notes', copy));
+      }
+      if (e.target.closest('[data-save]')) {
+        n.title = $('#nt', sh).value.trim(); n.body = ta.value.replace(/\s+$/, '');
+        if (!n.title && !n.body) return $('#nt', sh).focus();
+        n.updated_by = cfg.me; n.updated_at = nowIso();
+        upsertLocal('notes', n); closeSheet();
+        if (!orig) location.hash = 'note/' + encodeURIComponent(n.id);
+      }
+    });
+    // Enter on a checklist line continues the list
+    ta.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      const p = ta.selectionStart, start = ta.value.lastIndexOf('\n', p - 1) + 1, line = ta.value.slice(start, p);
+      if (!isCheck(line)) return;
+      e.preventDefault();
+      if (/^\s*\[( |x|х)\]\s*$/i.test(line)) { ta.value = ta.value.slice(0, start) + ta.value.slice(p); ta.setSelectionRange(start, start); return; }
+      ta.value = ta.value.slice(0, p) + '\n[ ] ' + ta.value.slice(p); ta.setSelectionRange(p + 5, p + 5);
+    });
+  });
+}
+function noteView(id) {
+  const n = data.notes.find((x) => x.id === id);
+  if (!n) return `<div class="hdr"><button class="round-btn" data-act="go" data-to="notes" aria-label="Назад">${ICON.back}</button></div><div class="empty"><b>Бележката я няма</b>Може да е изтрита.</div>`;
+  const checks = String(n.body || '').split('\n').filter(isCheck), done = checks.filter(isDone).length;
+  return `
+  <div class="hdr"><button class="round-btn" data-act="go" data-to="notes" aria-label="Назад">${ICON.back}</button><span class="sp"></span>
+    <button class="round-btn ${n.pinned ? 'pinned' : ''}" data-act="npin" data-id="${esc(n.id)}" aria-label="Закачи">📌</button>
+    <button class="round-btn" data-act="nedit" data-id="${esc(n.id)}" aria-label="Редактирай"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></button></div>
+  <div class="nfull-wrap"><article class="nfull" style="background:${ncolor(n.color)}" data-id="${esc(n.id)}">
+    <i class="${n.pinned ? 'tack' : 'tape'}"></i>
+    ${n.title ? `<h2>${esc(n.title)}</h2>` : ''}
+    ${checks.length ? `<div class="nprog"><span style="width:${Math.round(done / checks.length * 100)}%"></span></div><small class="nprog-t">${done} от ${checks.length}</small>` : ''}
+    <div class="nbody big" data-act="nline" data-id="${esc(n.id)}">${noteBodyHtml(n.body, 9999)}</div>
+    <footer>${esc(n.created_by && !PEOPLE[n.created_by] ? '🤖 ' + n.created_by : WHO[n.created_by] || '')} · ${esc(ago(n.created_at))}${n.updated_at && n.updated_by && new Date(n.updated_at) - new Date(n.created_at) > 120e3 ? ` · промяна: ${esc(WHO[n.updated_by] || n.updated_by)} ${esc(ago(n.updated_at))}` : ''}</footer>
+  </article></div>`;
+}
+/** Tick a checklist line from the opened note. */
+function toggleNoteLine(id, idx) {
+  const n = data.notes.find((x) => x.id === id); if (!n) return;
+  const lines = n.body.split('\n'); const l = lines[idx]; if (!isCheck(l)) return;
+  lines[idx] = isDone(l) ? l.replace(/\[(x|х)\]/i, '[ ]') : l.replace('[ ]', '[x]');
+  upsertLocal('notes', { ...n, body: lines.join('\n'), updated_by: cfg.me, updated_at: nowIso() });
+}
+
 // ================= rendering =================
 const app = () => $('#app');
 function avatar(p, extra = '') { const P = PEOPLE[p]; return P ? `<span class="av ${P.cls} ${extra}">${esc(P.name[0])}</span>` : ''; }
@@ -489,6 +597,7 @@ document.addEventListener('error', (e) => { if (e.target.tagName === 'IMG') fixL
 const ICON = {
   tasks: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7l2.2 2.2L10 5.5M13 7.5h7M4 15l2.2 2.2L10 13.5M13 15.5h7"/></svg>',
   shop: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8h14l-1.3 10.2a2 2 0 0 1-2 1.8H8.3a2 2 0 0 1-2-1.8z"/><path d="M9 8V6.5a3 3 0 0 1 6 0V8"/></svg>',
+  note: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h10l4 4v12H5z"/><path d="M15 4v4h4M8.5 12.5h7M8.5 16h5"/></svg>',
   lock: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round"><rect x="5" y="10.5" width="14" height="10" rx="2.6"/><path d="M8.3 10.5V8a3.7 3.7 0 0 1 7.4 0v2.5"/></svg>',
   back: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#121417" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
   plus: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
@@ -530,9 +639,10 @@ function homeView() {
       <span class="ico cal-ico"><b>${esc(DSHORT[now.getDay()].toUpperCase())}</b><span>${now.getDate()}</span></span>
       <h3>Календар</h3><p>${calTileLine()}</p>
     </button>
-    <button class="tile glass soon" data-act="soon" data-what="Бележките">
-      <span class="ico" style="background:var(--notes);--sh:rgba(40,50,70,.35)">${ICON.lock}</span>
-      <h3>Бележки</h3><p>Скоро · заключени</p>
+    <button class="tile glass" data-act="go" data-to="notes" id="tile-notes">
+      <span class="ico" style="background:var(--notes);--sh:rgba(40,50,70,.35)">${ICON.note}</span>
+      ${data.notes.length ? `<span class="big">${data.notes.length}</span>` : ''}
+      <h3>Бележки</h3><p>${(() => { const n = data.notes.slice().sort(noteSort)[0]; return n ? `<b>${esc(n.title || String(n.body).split('\n')[0].replace(/^\s*\[( |x|х)\]\s?/i, ''))}</b>` : 'Рецепти, списъци, идеи'; })()}</p>
     </button>
     <div class="tile glass wide">
       <span class="orb"></span>
@@ -704,10 +814,10 @@ function taskSheet(orig) {
 
 function render() {
   if (!cfg.me) { app().innerHTML = ''; if (!$('.sheet')) whoSheet(true); return; }
-  $('#wall').dataset.v = ['shop', 'tasks', 'cal'].includes(route) ? route : 'home';
+  $('#wall').dataset.v = route.startsWith('note/') ? 'notes' : ['shop', 'tasks', 'cal', 'notes'].includes(route) ? route : 'home';
   const keepFocus = document.activeElement && document.activeElement.id === 'add-input';
   const draft = $('#add-input') ? $('#add-input').value : '';
-  app().innerHTML = route === 'shop' ? shopView() : route === 'tasks' ? tasksView() : route === 'cal' ? calView() : homeView();
+  app().innerHTML = route === 'shop' ? shopView() : route === 'tasks' ? tasksView() : route === 'cal' ? calView() : route === 'notes' ? notesView() : route.startsWith('note/') ? noteView(decodeURIComponent(route.slice(5))) : homeView();
   if (route === 'shop') { const inp = $('#add-input'); inp.value = draft; if (keepFocus) inp.focus(); }
 }
 
@@ -868,6 +978,7 @@ async function connect(sync, migrate) {
   const prevItems = migrate ? data.items.slice() : [];
   const prevTasks = migrate ? data.tasks.slice() : [];
   const prevEvents = migrate ? data.events.slice() : [];
+  const prevNotes = migrate ? data.notes.slice() : [];
   cfg.sync = sync; saveCfg();
   backend = SupaBackend;
   try {
@@ -877,6 +988,7 @@ async function connect(sync, migrate) {
     for (const it of prevItems) if (!data.items.some((x) => x.id === it.id)) upsertLocal('items', it);
     for (const t of prevTasks) if (!data.tasks.some((x) => x.id === t.id)) upsertLocal('tasks', t);
     for (const e of prevEvents) if (!data.events.some((x) => x.id === e.id)) upsertLocal('events', e);
+    for (const n of prevNotes) if (!data.notes.some((x) => x.id === n.id)) upsertLocal('notes', n);
     closeSheet(); toast('Свързано ✓'); return true;
   } catch (e) {
     console.warn(e); cfg.sync = null; saveCfg(); backend = LocalBackend; syncState = 'local';
@@ -1043,6 +1155,11 @@ function keyShownSheet(name, scope, key) {
 }
 
 // ================= events =================
+document.addEventListener('input', (e) => {
+  if (e.target.id !== 'nq') return;
+  noteQuery = e.target.value; const pos = e.target.selectionStart; render();
+  const q = $('#nq'); if (q) { q.focus(); q.setSelectionRange(pos, pos); }
+});
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]'); if (!el) return;
   const act = el.dataset.act;
@@ -1069,6 +1186,11 @@ document.addEventListener('click', (e) => {
   else if (act === 'new-event') eventSheet(null, calSel);
   else if (act === 'eedit') { const ev = data.events.find((x) => x.id === el.dataset.id); ev && eventSheet(ev); }
   else if (act === 'agents') agentsSheet();
+  else if (act === 'new-note') noteSheet(null);
+  else if (act === 'nopen') location.hash = 'note/' + encodeURIComponent(el.dataset.id);
+  else if (act === 'nedit') { const n = data.notes.find((x) => x.id === el.dataset.id); n && noteSheet(n); }
+  else if (act === 'npin') { const n = data.notes.find((x) => x.id === el.dataset.id); n && upsertLocal('notes', { ...n, pinned: !n.pinned, updated_by: cfg.me, updated_at: nowIso() }); }
+  else if (act === 'nline') { const ck = e.target.closest('.nck'); if (ck) toggleNoteLine(el.dataset.id, +ck.dataset.line); }
   else if (act === 'push-on') enablePush();
   else if (act === 'push-off') disablePush();
   else if (act === 'push-hide') { cfg.pushHide = true; saveCfg(); render(); }
@@ -1115,6 +1237,6 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW && !reloaded && !$('.sheet')) { reloaded = true; location.reload(); } });
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((r) => r.update()).catch(() => {});
 }
-window.__vk = { pushState, dayItems, get calSel() { return calSel; }, b64ToBytes, parseEntry, detectAssignee, taskState, dueLabel, nextDue, addMonth, get data() { return data; }, cfg }; // for tests
+window.__vk = { pushState, toggleNoteLine, dayItems, get calSel() { return calSel; }, b64ToBytes, parseEntry, detectAssignee, taskState, dueLabel, nextDue, addMonth, get data() { return data; }, cfg }; // for tests
 start();
 })();
