@@ -323,3 +323,11 @@ input,select{font:inherit;color:inherit}
 .tile p .nextl{display:block;margin-top:3px;color:var(--ink2)}
 .tag-on{font:600 11px var(--text);color:#0f7a52;margin-left:6px}
 button.tile.wide{width:100%;font:inherit;color:inherit}
+/* QA поправки */
+.lnk{font:inherit;color:var(--ink);text-decoration:underline;padding:0}
+.codebox{margin-top:10px;padding:12px 14px;border-radius:14px;background:rgba(18,20,23,.06);font:600 15px ui-monospace,Menlo,monospace;word-break:break-all;user-select:all}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px;background:var(--ink3)}
+.dot.ok{background:#18B67A}
+.mon .d.hol b{background:rgba(255,77,79,.14)}
+.mon .d.today.hol b{background:var(--ink)}
+.ncard .nck i{width:20px;height:20px;margin:0 0 0 -2px;cursor:pointer}

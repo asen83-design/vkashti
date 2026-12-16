@@ -1,4 +1,4 @@
-/* Вкъщи — семейна платформа. v1: Пазаруване.  Създадено от Asen Dimitrov. */
+/* Вкъщи — семейна платформа: пазаруване, задачи, календар, бележки, известия, AI агенти.  Създадено от Asen Dimitrov. */
 'use strict';
 (() => {
 // ================= constants =================
@@ -137,7 +137,7 @@ const SupaBackend = {
     const notes = nt.error ? (console.warn('notes', nt.error), data.notes) : nt.data;
     let stores = s.data.map((r) => ({ ...r, domain: r.domain || '' }));
     if (!stores.length) { // first run for this family: seed the default stores
-      stores = DEFAULT_STORES.slice();
+      stores = DEFAULT_STORES.slice(); this.seeded = true;
       const r = await this.client.from('stores').upsert(stores.map((x) => this.toRow('stores', x)));
       if (r.error) throw r.error;
     }
@@ -151,7 +151,12 @@ const SupaBackend = {
   },
   async flush() {
     while (this.queue.length) {
-      try { await this.run(this.queue[0]); this.queue.shift(); LS.set('vk.queue', this.queue); } catch { syncState = 'offline'; return; }
+      try { await this.run(this.queue[0]); this.queue.shift(); LS.set('vk.queue', this.queue); }
+      catch (e) {
+        // the server refused this change for good (e.g. invalid data): drop it so the rest can sync
+        if (e && e.code && navigator.onLine) { console.warn('dropped', this.queue[0], e); this.queue.shift(); LS.set('vk.queue', this.queue); continue; }
+        syncState = 'offline'; return;
+      }
     }
   },
   async send(op) {
@@ -284,7 +289,7 @@ function toggleTask(id) {
 
 // ================= calendar =================
 const K = window.VKCal;
-const REPEAT_EV = { none: 'Не', weekly: 'Всяка седмица', monthly: 'Всеки месец', yearly: 'Всяка година' };
+const REPEAT_EV = { none: 'Не', daily: 'Всеки ден', weekly: 'Всяка седмица', monthly: 'Всеки месец', yearly: 'Всяка година' };
 const REPEAT_EV_SHORT = { daily: 'всеки ден', weekly: 'всяка седмица', monthly: 'всеки месец', yearly: 'всяка година' };
 const REMIND = [[null, 'Не'], [15, '15 мин'], [60, '1 час'], [1440, '1 ден']];
 const PCOLOR = { a: 'var(--asen)', g: 'var(--galya)', k: 'var(--krisia)', all: 'linear-gradient(var(--asen),var(--galya),var(--krisia))' };
@@ -330,7 +335,7 @@ function dayCard(d, showEmpty) {
   const all = evs.filter((e) => e.all_day).map(evRow);
   const timed = evs.filter((e) => !e.all_day).map((e) => ({ k: e.start_time || '99', h: evRow(e) }))
     .concat(tasks.map((t) => ({ k: t.due_time || '98', h: taskEvRow(t) }))).sort((a, b) => a.k.localeCompare(b.k)).map((x) => x.h);
-  const body = (holiday ? [`<div class="allday hol"><b>${esc(holiday)}</b><small><span>официален празник</span></small></div>`] : []).concat(all)
+  const body = (holiday ? [`<div class="allday hol"><b>${esc(holiday)}</b><small><span>${/^Почивен/.test(holiday) ? 'почивен ден' : 'официален празник'}</span></small></div>`] : []).concat(all)
     .concat(timed.map((h, i) => (i ? '<div class="sep"></div>' : '') + h));
   return `<div class="lbl" id="d-${d}">${dayTitle(d)}</div><section class="card cal-day">${body.length ? body.join('') : '<p class="nothing">Нищо планирано</p>'}</section>`;
 }
@@ -352,12 +357,12 @@ function calView() {
       const d = addDays(start, i);
       if (i >= 35 && d.slice(0, 7) !== calMonth) break;
       const wd = K.parseYmd(d).getDay();
-      const cls = ['d', d.slice(0, 7) !== calMonth ? 'o' : '', d === today ? 'today' : '', d === calSel ? 'sel' : '', (wd === 0 || wd === 6 || K.holidayOn(d)) ? 'we' : ''].join(' ');
+      const cls = ['d', d.slice(0, 7) !== calMonth ? 'o' : '', d === today ? 'today' : '', d === calSel ? 'sel' : '', K.holidayOn(d) ? 'we hol' : (wd === 0 || wd === 6) ? 'we' : ''].join(' ');
       cells += `<button class="${cls}" data-act="cday" data-d="${d}"><b>${+d.slice(8)}</b>${dayDots(d)}</button>`;
     }
     const hols = Object.entries(K.holidays(y)).filter(([d]) => d.startsWith(calMonth)).length;
     return `${hdr}
-    <div class="title cal-t"><div><h1>${MONTHS[m - 1][0].toUpperCase() + MONTHS[m - 1].slice(1)}</h1><small>${y}${hols ? ` · ${plural(hols, 'празник', 'празнични дни')}` : ''}</small></div>
+    <div class="title cal-t"><div><h1>${MONTHS[m - 1][0].toUpperCase() + MONTHS[m - 1].slice(1)}</h1><small>${y}${hols ? ` · ${plural(hols, 'почивен ден', 'почивни дни')}` : ''}</small></div>
       <span class="nav2"><button class="round-btn" data-act="cmonth" data-n="-1" aria-label="Предишен месец">‹</button><button class="round-btn" data-act="cmonth" data-n="1" aria-label="Следващ месец">›</button></span></div>
     ${seg}<section class="card"><div class="mon">${cells}</div></section>${dayCard(calSel, true)}${fab}`;
   }
@@ -377,7 +382,7 @@ function calView() {
 function itemsOn(d, from = new Date(), who = 'all') {
   const { evs, tasks } = dayItems(d, who), t = hhmm(from), isToday = d === ymd(from);
   return evs.map((e) => ({ d, time: e.all_day ? '' : e.start_time || '', end: e.end_time || '', title: e.title }))
-    .concat(tasks.filter((x) => !x.done).map((x) => ({ d, time: x.due_time || '', end: '', title: x.title.replace(/@(асен|галя|крисия|всички)\s*/gi, '') })))
+    .concat(tasks.filter((x) => !x.done).map((x) => ({ d, time: x.due_time || '', end: '', title: (() => { const t = x.title.replace(/@(асен|галя|крисия|всички)\s*/gi, '').trim(); return t ? t[0].toLocaleUpperCase('bg') + t.slice(1) : t; })() })))
     .filter((x) => !isToday || !x.time || (x.end || x.time) >= t)
     .sort((a, b) => (a.time || '').localeCompare(b.time || ''));
 }
@@ -429,9 +434,10 @@ function eventSheet(orig, day) {
     <div class="row2"><span class="lbl2">Цял ден</span><button class="sw red ${e.all_day ? 'on' : ''}" data-allday aria-label="Цял ден" style="margin-left:auto"><i></i></button></div>
     <div class="grp">Напомни</div>
     <div class="chs red">${REMIND.map(([v, l]) => `<button class="${e.remind_min === v ? 'on' : ''}" data-rem="${v}">${l}</button>`).join('')}</div>
+    ${e.remind_min != null && pushState() !== 'on' ? '<div class="hintx">Напомнянията идват, когато известията са включени (Профил → Известия).</div>' : ''}
     <div class="grp">Повтаряне</div>
     <div class="chs red">${Object.entries(REPEAT_EV).map(([k, l]) => `<button class="${e.repeat === k ? 'on' : ''}" data-rep="${k}">${l}</button>`).join('')}</div>
-    ${orig ? `<p class="note">Добавено от ${esc(WHO[e.created_by] || e.created_by || '—')} · ${esc(ago(e.created_at))}</p>` : ''}
+    ${orig ? `<p class="note">Създадено от ${esc(WHO[e.created_by] || e.created_by || '—')} · ${esc(ago(e.created_at))}</p>` : ''}
     <div class="row">${orig ? '<button class="pill danger" data-del>Изтрий</button>' : ''}<button class="pill" data-save style="flex:2">${orig ? 'Запази' : 'Добави в календара'}</button></div>`;
   openSheet(`<div class="esheet">${draw()}</div>`, (sh) => {
     const box = $('.esheet', sh);
@@ -448,6 +454,8 @@ function eventSheet(orig, day) {
       if (parsed.end && !manual.has('end')) e.end_time = parsed.end;
       if (parsed.repeat && !manual.has('repeat')) e.repeat = parsed.repeat;
       if (parsed.allDay && !manual.has('all') && !e.start_time) e.all_day = true;
+      if (parsed.allDay && !manual.has('person') && !parsed.person) e.person = 'all';
+      if (e.all_day && !manual.has('rem') && e.remind_min === 60) e.remind_min = 1440;
     };
     box.addEventListener('input', (ev) => {
       const id = ev.target.id;
@@ -460,8 +468,8 @@ function eventSheet(orig, day) {
       const w = ev.target.closest('[data-who]'); if (w) { e.person = w.dataset.who; manual.add('person'); redraw(); }
       const d = ev.target.closest('[data-day]');
       if (d) { const k = d.dataset.day; e.date = k === 'today' ? today : k === 'tomorrow' ? tomorrow : (dateKind() === 'date' ? e.date : addDays(today, 2)); manual.add('date'); redraw(); }
-      if (ev.target.closest('[data-allday]')) { e.all_day = !e.all_day; manual.add('all'); redraw(); }
-      const r = ev.target.closest('[data-rem]'); if (r) { e.remind_min = r.dataset.rem === 'null' ? null : +r.dataset.rem; redraw(); }
+      if (ev.target.closest('[data-allday]')) { e.all_day = !e.all_day; manual.add('all'); if (e.all_day && !manual.has('rem') && e.remind_min === 60) e.remind_min = 1440; redraw(); }
+      const r = ev.target.closest('[data-rem]'); if (r) { e.remind_min = r.dataset.rem === 'null' ? null : +r.dataset.rem; manual.add('rem'); redraw(); }
       const rp = ev.target.closest('[data-rep]'); if (rp) { e.repeat = rp.dataset.rep; manual.add('repeat'); redraw(); }
       if (ev.target.closest('[data-del]')) {
         const copy = { ...orig }; deleteLocal('events', orig.id); closeSheet();
@@ -473,10 +481,11 @@ function eventSheet(orig, day) {
         title = title.replace(/\s+/g, ' ').trim();
         if (!title) { $('#et', box).focus(); return; }
         e.title = title;
+        if (!e.all_day && !e.start_time && !manual.has('all')) e.all_day = true; // a date without a time is an all-day event
         if (e.all_day) { e.start_time = null; e.end_time = null; }
         if (e.end_time && e.start_time && e.end_time <= e.start_time) e.end_time = null;
         upsertLocal('events', e); closeSheet();
-        calSel = e.date; calMonth = e.date.slice(0, 7);
+        if (!orig) { const sd = e.date; toast(`Добавено за ${whenLabel(sd)}${e.start_time ? ' ' + e.start_time : ''}`, sd === calSel ? '' : 'Покажи', () => { calSel = sd; calMonth = sd.slice(0, 7); render(); }); }
         if (!orig || orig.person !== e.person) notifyAssigned(e, 'events');
         render();
       }
@@ -516,7 +525,7 @@ function notesView() {
   const col = [[], []]; list.forEach((n, i) => col[i % 2].push(noteCard(n)));
   return `
   <div class="hdr"><button class="round-btn" data-act="go" data-to="home" aria-label="Назад">${ICON.back}</button><span class="sp"></span>${avatars('sm')}</div>
-  <div class="title"><h1>Бележки</h1><small>${data.notes.length ? plural(data.notes.length, 'бележка', 'бележки') : 'Още няма бележки'}</small></div>
+  <div class="title"><h1>Бележки</h1><small>${!data.notes.length ? 'Още няма бележки' : q ? `${list.length} от ${data.notes.length}` : plural(data.notes.length, 'бележка', 'бележки')}</small></div>
   <div class="nsearch"><input id="nq" type="search" placeholder="Търси в бележките…" value="${esc(noteQuery)}" autocomplete="off"></div>
   ${list.length ? `<div class="board"><div class="ngrid"><div>${col[0].join('')}</div><div>${col[1].join('')}</div></div></div>`
     : `<div class="empty"><b>${q ? 'Нищо не намерих' : 'Няма бележки'}</b>${q ? '' : 'Натисни + — рецепта, пароли за Wi-Fi на гости, списък за багаж. За чеклист започни реда с [ ].'}</div>`}
@@ -670,9 +679,9 @@ function homeView() {
 }
 
 function syncLabel() {
-  return { local: 'Само на това устройство', online: '● Синхронизирано', offline: '○ Без връзка — ще се синхронизира', error: '⚠ Грешка при синхронизация' }[syncState];
+  return { local: 'Само на това устройство', online: '<i class="dot ok"></i>Синхронизирано', offline: '○ Без връзка — ще се синхронизира', error: '⚠ Грешка при синхронизация' }[syncState];
 }
-function paintSync() { const f = $('.foot'); if (f) f.textContent = `${syncLabel()} · Създадено от Asen Dimitrov`; }
+function paintSync() { const f = $('.foot'); if (f) f.innerHTML = `${syncLabel()} · Създадено от Asen Dimitrov`; }
 
 function shopView() {
   const open = openItems();
@@ -690,7 +699,7 @@ function shopView() {
       ${list.map((i, n) => (n ? '<div class="sep"></div>' : '') + itemRow(i)).join('')}</section>`;
   }).join('');
   const doneCard = done.length ? `<section class="card">
-      <div class="coll"><button data-act="toggle-done" style="display:flex;gap:6px;align-items:center">Купено днес · ${done.length} ${ICON.chev}</button>
+      <div class="coll"><button data-act="toggle-done" style="display:flex;gap:6px;align-items:center">Купено скоро · ${done.length} ${ICON.chev}</button>
       ${cfg.openDone ? '<button class="clr" data-act="clear-done">Изчисти</button>' : ''}</div>
       ${cfg.openDone ? done.map((i, n) => (n ? '<div class="sep"></div>' : '') + itemRow(i)).join('') : ''}</section>` : '';
   const last = storeById(cfg.lastStore) || visibleStores()[0];
@@ -781,7 +790,8 @@ function taskSheet(orig) {
       .map(([k, l]) => `<button class="${dueKind() === k ? 'on' : ''}" data-due="${k}">${l}</button>`).join('')}</div>
     ${dueKind() === 'date' ? `<input type="date" class="din" id="td" value="${esc(t.due_date || '')}" min="${today}">` : ''}
     ${t.due_date ? `<div class="row2"><span class="lbl2">Час</span><input type="time" class="tm2" id="tm" value="${esc(t.due_time || '')}">
-      <span class="lbl2" style="margin-left:auto">Напомни</span><button class="sw ${t.remind ? 'on' : ''}" data-remind aria-label="Напомни"><i></i></button></div>` : ''}
+      <span class="lbl2" style="margin-left:auto">Напомни</span><button class="sw ${t.remind ? 'on' : ''}" data-remind aria-label="Напомни"><i></i></button></div>
+      ${t.remind && pushState() !== 'on' ? '<div class="hintx">Напомнянията идват, когато известията са включени (Профил → Известия).</div>' : ''}` : ''}
     <div class="grp">Повтаряне</div>
     <div class="chs">${Object.entries(REPEAT).map(([k, l]) => `<button class="${t.repeat === k ? 'on' : ''}" data-rep="${k}">${l}</button>`).join('')}</div>
     ${orig ? `<p class="note">Създадена от ${esc(WHO[t.created_by] || t.created_by || '—')} · ${esc(ago(t.created_at))}</p>` : ''}
@@ -838,12 +848,17 @@ function render() {
 }
 
 // ================= sheets =================
-function openSheet(html, onMount) {
-  closeSheet();
-  $('#sheet-root').innerHTML = `<div class="scrim" data-act="close-sheet"></div><div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div>${html}</div>`;
+let sheetLocked = false;
+function openSheet(html, onMount, locked = false) {
+  sheetLocked = false; $('#sheet-root').innerHTML = ''; sheetLocked = locked;
+  $('#sheet-root').innerHTML = `<div class="scrim" ${locked ? '' : 'data-act="close-sheet"'}></div><div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div>${html}</div>`;
   onMount && onMount($('.sheet'));
 }
-function closeSheet() { $('#sheet-root').innerHTML = ''; }
+function closeSheet(force) {
+  if (sheetLocked && force !== true) return;
+  const had = !!$('#sheet-root').innerHTML; sheetLocked = false; $('#sheet-root').innerHTML = '';
+  if (had && route === 'home' && cfg.me && force !== 'quiet') render();
+}
 
 function storeSheet(mode, current, onPick) {
   const draw = (q = '') => {
@@ -862,7 +877,7 @@ function storeSheet(mode, current, onPick) {
     const list = $('.list', sh);
     $('.srch', sh).addEventListener('input', (e) => { list.innerHTML = draw(e.target.value); });
     sh.addEventListener('click', (e) => {
-      const p = e.target.closest('[data-pick]'); if (p) { onPick(p.dataset.pick); closeSheet(); }
+      const p = e.target.closest('[data-pick]'); if (p) { closeSheet(); onPick(p.dataset.pick); }
       if (e.target.closest('[data-new]')) newStoreSheet(null, (id) => onPick(id));
     });
     let timer;
@@ -906,7 +921,7 @@ function newStoreSheet(st, onDone) {
 function itemSheet(it) {
   let storeId = it.store_id;
   const st = () => storeById(storeId);
-  openSheet(`<div class="sh-h"><b>Промени</b></div>
+  openSheet(`<div class="sh-h"><b>Продукт</b></div>
     <div class="fld"><label for="in">Какво</label><input id="in" value="${esc(it.name)}" maxlength="80"></div>
     <div class="fld"><label for="iq">Количество</label><input id="iq" value="${esc(it.qty)}" placeholder="напр. 2 л, 10 бр" maxlength="20"></div>
     <div class="fld"><label for="io">Бележка</label><input id="io" value="${esc(it.note)}" placeholder="напр. голямата торба" maxlength="80"></div>
@@ -939,23 +954,31 @@ function whoSheet(first) {
   openSheet(`<div class="sh-h"><b>${first ? 'Здравей! Кой си ти?' : 'Профил'}</b></div>
     <div class="who">${['a', 'g', 'k'].map((p) => `<button data-p="${p}" class="${p === me ? 'on' : ''}">${avatar(p)}${esc(PEOPLE[p].name)}</button>`).join('')}</div>
     ${first ? '' : `<div class="grp" style="margin-top:22px">Синхронизация</div>
-      <p class="note">${s ? `Свързано със семейството. ${esc(syncLabel())}` : 'Сега данните са само на това устройство.'}</p>
-      <div class="row" style="margin-top:10px">${s ? '<button class="pill light" data-invite>Покани семейството</button>' : '<button class="pill light" data-connect>Свържи</button>'}</div>
+      <p class="note">${s ? `Свързано със семейството. ${syncLabel()}` : 'Сега данните са само на това устройство.'}</p>
+      <div class="row" style="margin-top:10px">${s ? '<button class="pill light" data-invite>Покани семейството</button><button class="pill light" data-showcode>Покажи кода</button>' : '<button class="pill light" data-connect>Свържи ново семейство</button><button class="pill light" data-act="have-code">Имам код</button>'}</div>
+      ${s ? '<div class="codebox" id="codebox" hidden></div><p class="note" style="margin-top:8px"><button class="lnk" data-leave>Излез от семейството</button></p>' : ''}
       <div class="grp" style="margin-top:22px">Известия</div>
       <p class="note">${{ on: 'Включени на това устройство.', off: 'Изключени.', denied: 'Забранени в настройките на телефона.', 'ios-install': 'На iPhone първо добави Вкъщи на началния екран.', unsupported: 'Браузърът не ги поддържа.', local: 'Първо свържи семейството.' }[pushState()]}</p>
       ${['on', 'off', 'ios-install'].includes(pushState()) ? `<div class="row" style="margin-top:10px"><button class="pill light" data-act="${pushState() === 'on' ? 'push-off' : 'push-on'}">${pushState() === 'on' ? 'Изключи' : 'Включи известия'}</button></div>` : ''}
       <div class="grp" style="margin-top:22px">Резервно копие</div><p class="note">Сваля задачите, събитията, бележките и пазаруването в един файл. Добре е веднъж в месеца.${cfg.lastBackup ? ` Последно: ${esc(ago(cfg.lastBackup))}.` : ''}</p><div class="row" style="margin-top:10px"><button class="pill light" data-act="backup">Изтегли резервно копие</button></div>
-      ${s ? '<div class="grp" style="margin-top:22px">AI агенти</div><p class="note">Blue Boy (Muse) и други агенти с достъп до задачите, календара и покупките.</p><div class="row" style="margin-top:10px"><button class="pill light" data-act="agents">Управлявай агентите</button></div>' : ''}`}
+      ${s ? '<div class="grp" style="margin-top:22px">AI агенти</div><p class="note">Blue Boy (Muse) и други агенти с достъп до задачите, календара, бележките и пазаруването.</p><div class="row" style="margin-top:10px"><button class="pill light" data-act="agents">Управлявай агентите</button></div>' : ''}`}
+    ${first && !s ? '<p class="note" style="text-align:center;margin-top:14px">Някой вече ползва Вкъщи? Помоли за линк за покана или <button class="lnk" data-act="have-code">въведи семейния код</button>.</p>' : ''}
     <div class="row"><button class="pill" data-ok ${me ? '' : 'disabled style="opacity:.4"'}>Готово</button></div>`, (sh) => {
     sh.addEventListener('click', async (e) => {
       const p = e.target.closest('[data-p]');
       if (p) { me = p.dataset.p; sh.querySelectorAll('[data-p]').forEach((b) => b.classList.toggle('on', b === p)); const ok = $('[data-ok]', sh); ok.disabled = false; ok.style.opacity = 1; }
       if (e.target.closest('[data-ok]') && me) { const ch = cfg.me !== me; cfg.me = me; saveCfg(); closeSheet(); render(); if (ch) resyncPush(); }
       if (e.target.closest('[data-connect]')) connectSheet();
+      if (e.target.closest('[data-showcode]')) { const b = $('#codebox', sh); b.hidden = !b.hidden; b.textContent = cfg.sync.family; }
+      if (e.target.closest('[data-leave]')) {
+        const l = e.target.closest('[data-leave]');
+        if (!l.dataset.sure) { l.dataset.sure = 1; l.textContent = 'Сигурен ли си? Натисни пак, за да излезеш'; return; }
+        leaveFamily();
+      }
       if (e.target.closest('[data-invite]')) {
         const payload = cfg.sync.url === PROJECT.url && cfg.sync.key === PROJECT.key ? { family: cfg.sync.family } : cfg.sync;
         const link = `${location.origin}${location.pathname}#join=${btoa(unescape(encodeURIComponent(JSON.stringify(payload))))}`;
-        try { await navigator.clipboard.writeText(link); toast('Линкът е копиран. Прати го на Галя и Крисия.'); }
+        try { await navigator.clipboard.writeText(link); toast(`Линкът е копиран. Прати го на ${['a', 'g', 'k'].filter((p) => p !== cfg.me).map((p) => PEOPLE[p].name).join(' и ')}.`); }
         catch { prompt('Копирай този линк и го прати:', link); }
       }
     });
@@ -965,14 +988,15 @@ function whoSheet(first) {
 function connectSheet() {
   const adv = !PROJECT.url;
   openSheet(`<div class="sh-h"><b>Свържи семейството</b></div>
-    <p class="note">Прави се веднъж, на един телефон. После с „Покани семейството“ пращаш линк на Галя и Крисия и те се свързват с едно докосване.</p>
+    <p class="note">Прави се веднъж, на един телефон. После с „Покани семейството“ пращаш линк на останалите и те се свързват с едно докосване.</p>
     <div class="fld"><label for="cf">Семеен код</label><input id="cf" autocapitalize="off" value="${esc(randomCode())}">
       <div class="hint">Създаден е автоматично. Пази го като парола — с него се влиза в общите данни.</div></div>
     <details ${adv ? 'open' : ''} style="margin-top:12px"><summary class="note" style="cursor:pointer">Друг сървър (за напреднали)</summary>
       <div class="fld"><label for="cu">Supabase URL</label><input id="cu" value="${esc(PROJECT.url)}" autocapitalize="off" inputmode="url"></div>
       <div class="fld"><label for="ck">Публичен ключ</label><input id="ck" value="${esc(PROJECT.key)}" autocapitalize="off"></div>
     </details>
-    <div class="row"><button class="pill light" data-cancel>Отказ</button><button class="pill" data-go>Свържи</button></div>`, (sh) => {
+    <div class="row"><button class="pill light" data-cancel>Отказ</button><button class="pill" data-go>Свържи</button></div>
+    <p class="note" style="margin-top:12px">Някой вече е свързал семейството? Тогава не правиш ново — <button class="lnk" data-act="have-code">въведи неговия код</button>.</p>`, (sh) => {
     sh.addEventListener('click', async (e) => {
       if (e.target.closest('[data-cancel]')) closeSheet();
       if (e.target.closest('[data-go]')) {
@@ -996,6 +1020,7 @@ async function connect(sync, migrate) {
   const prevTasks = migrate ? data.tasks.slice() : [];
   const prevEvents = migrate ? data.events.slice() : [];
   const prevNotes = migrate ? data.notes.slice() : [];
+  const prevStores = migrate ? data.stores.slice() : [];
   cfg.sync = sync; saveCfg();
   backend = SupaBackend;
   try {
@@ -1006,10 +1031,15 @@ async function connect(sync, migrate) {
     for (const t of prevTasks) if (!data.tasks.some((x) => x.id === t.id)) upsertLocal('tasks', t);
     for (const e of prevEvents) if (!data.events.some((x) => x.id === e.id)) upsertLocal('events', e);
     for (const n of prevNotes) if (!data.notes.some((x) => x.id === n.id)) upsertLocal('notes', n);
+    // stores: add custom ones; on a brand-new family also keep local edits of the built-in ones (hidden, colour, name)
+    for (const st of prevStores) {
+      const remote = data.stores.find((x) => x.id === st.id);
+      if (!remote || (SupaBackend.seeded && JSON.stringify([remote.name, remote.color, !!remote.hidden, remote.ord]) !== JSON.stringify([st.name, st.color, !!st.hidden, st.ord]))) upsertLocal('stores', st);
+    }
     closeSheet(); toast('Свързано ✓'); return true;
   } catch (e) {
     console.warn(e); cfg.sync = null; saveCfg(); backend = LocalBackend; syncState = 'local';
-    toast('Неуспешно свързване — провери адреса, ключа и таблиците'); return false;
+    toast('Неуспешно свързване — провери интернета и семейния код'); return false;
   }
 }
 
@@ -1017,7 +1047,7 @@ let toastTimer;
 function toast(msg, actLabel, act) {
   const t = $('#toast');
   t.innerHTML = `<span>${esc(msg)}</span>${actLabel ? `<button>${esc(actLabel)}</button>` : ''}`;
-  if (act) t.querySelector('button').onclick = () => { act(); t.classList.remove('show'); };
+  if (act && actLabel) t.querySelector('button').onclick = () => { act(); t.classList.remove('show'); };
   t.classList.add('show'); clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('show'), actLabel ? 5000 : 2600);
 }
@@ -1080,8 +1110,9 @@ function notifyAssigned(t, table = 'tasks') {
   const who = table === 'events' ? t.person : t.assignee;
   if (!cfg.sync || !who || who === cfg.me) return;
   // wait until the row is saved, then ask the server to notify
+  const fam = cfg.sync.family;
   setTimeout(() => fetch(fnUrl(), { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'assigned', table, family: cfg.sync.family, id: t.id, by: cfg.me }) }).catch(() => {}), 1500);
+    body: JSON.stringify({ action: 'assigned', table, family: fam, id: t.id, by: cfg.me }) }).catch(() => {}), 1500);
 }
 function pushHelp() {
   openSheet(`<div class="sh-h"><b>Известия на iPhone</b></div>
@@ -1094,8 +1125,8 @@ function pushBanner() {
   const st = pushState();
   if (st === 'on' || st === 'unsupported' || st === 'local' || cfg.pushHide) return '';
   const txt = st === 'ios-install' ? 'Добави Вкъщи на началния екран, за да получаваш напомняния'
-    : st === 'denied' ? 'Известията са забранени в настройките на телефона' : 'Получавай напомняния и нови задачи';
-  return `<section class="card pushb"><span class="bell">🔔</span><div class="pb-t"><b>Включи известия</b><small>${txt}</small></div>
+    : st === 'denied' ? 'Разреши ги от настройките на браузъра за този сайт (иконката до адреса → Известия).' : 'Получавай напомняния и нови задачи';
+  return `<section class="card pushb"><span class="bell">🔔</span><div class="pb-t"><b>${st === 'denied' ? 'Известията са спрени' : 'Включи известия'}</b><small>${txt}</small></div>
     ${st === 'denied' ? '' : `<button class="pill sm" data-act="push-on">${st === 'ios-install' ? 'Как?' : 'Включи'}</button>`}
     <button class="x" data-act="push-hide" aria-label="Скрий">✕</button></section>`;
 }
@@ -1125,7 +1156,7 @@ async function agentsSheet() {
   const r = await SupaBackend.client.from('agent_keys').select('id, name, scope, key_hint, created_at, last_used, revoked').eq('family', SupaBackend.family).order('created_at');
   const keys = (r.data || []).filter((k) => !k.revoked);
   openSheet(`<div class="sh-h"><b>AI агенти</b></div>
-    <p class="note">Агентите (напр. Blue Boy в Muse) виждат и добавят задачи, събития и покупки през MCP. Всеки агент има свой ключ, който може да спреш по всяко време.</p>
+    <p class="note">Агентите (напр. Blue Boy в Muse) виждат и добавят задачи, събития, бележки и покупки. Всеки агент има свой ключ, който може да спреш по всяко време.</p>
     ${keys.length ? `<section class="card ak-list">${keys.map((k, i) => `${i ? '<div class="sep"></div>' : ''}<div class="ak">
       <span class="ak-ic">🤖</span><div class="ak-t"><b>${esc(k.name)}</b><small>${k.scope === 'write' ? 'Чете и пише' : 'Само чете'} · …${esc(k.key_hint || '')} · ${k.last_used ? 'ползван ' + esc(ago(k.last_used)) : 'още не е ползван'}</small></div>
       <button class="pill danger sm" data-revoke="${esc(k.id)}">Спри</button></div>`).join('')}</section>` : '<p class="note">Още няма свързани агенти.</p>'}
@@ -1163,12 +1194,18 @@ function keyShownSheet(name, scope, key) {
       <li>Muse ще покаже бутон за ключа — постави ключа и натисни <b>Add</b></li></ol>
     <pre class="mprompt">${esc(musePrompt(name))}</pre>
     <div class="row"><button class="pill light" data-cp style="flex:2">Копирай съобщението за Muse</button></div>
-    <div class="row"><button class="pill light" data-act="close-sheet">Готово</button></div>`, (sh) => {
+    <div class="row"><button class="pill light" data-done>Готово</button></div>`, (sh) => {
+    let copied = false;
     sh.addEventListener('click', (e) => {
-      if (e.target.closest('[data-ck]')) copyText(key, 'Ключът е копиран');
+      const d = e.target.closest('[data-done]');
+      if (d) {
+        if (!copied && !d.dataset.sure) { d.dataset.sure = 1; d.textContent = 'Не си копирал ключа — натисни пак, за да затвориш'; return; }
+        agentInfoAt = 0; agentInfo = null; closeSheet(true);
+      }
+      if (e.target.closest('[data-ck]')) { copied = true; copyText(key, 'Ключът е копиран'); }
       if (e.target.closest('[data-cp]')) copyText(musePrompt(name), 'Съобщението е копирано');
     });
-  });
+  }, true);
 }
 
 /** Download everything of the family as one JSON file (kept on the phone/computer as a backup). */
@@ -1210,10 +1247,10 @@ function agentCardHtml() {
   const keys = agentInfo || [], last = lastAgentAction();
   const bb = keys.find((k) => k.name === 'Blue Boy') || keys[0];
   const name = bb ? bb.name : 'Blue Boy';
-  const status = !agentInfo ? '' : bb ? `<span class="tag-on">● свързан</span>` : '<span class="tag-soon">не е свързан</span>';
+  const status = !agentInfo ? '' : bb ? (bb.last_used ? '<span class="tag-on">● свързан</span>' : '<span class="tag-soon">ключ създаден — чака Muse</span>') : '<span class="tag-soon">не е свързан</span>';
   const line = last ? `🤖 Последно добави ${esc(last.what)} · ${esc(ago(last.at))}`
-    : bb ? (bb.last_used ? `Последно четене ${esc(ago(bb.last_used))}. Още не е добавял нищо.` : 'Свързан, но още не е ползван.')
-    : agentInfo ? 'Натисни, за да свържеш Blue Boy (Muse) със задачите, календара и бележките.' : 'Зареждам…';
+    : bb ? (bb.last_used ? `Последно четене ${esc(ago(bb.last_used))}. Още не е добавял нищо.` : 'Прати съобщението в Muse и постави ключа, за да се свърже.')
+    : agentInfo ? 'Натисни, за да свържеш Blue Boy (Muse) със задачите, календара, бележките и пазаруването.' : 'Зареждам…';
   return `<h3>${esc(name)}${status}${keys.length > 1 ? `<span class="tag-soon">+${keys.length - 1}</span>` : ''}</h3><p>${line}</p>`;
 }
 
@@ -1233,7 +1270,7 @@ document.addEventListener('click', (e) => {
   else if (act === 'check') toggleItem(el.dataset.id);
   else if (act === 'edit') { const it = data.items.find((i) => i.id === el.dataset.id); it && itemSheet(it); }
   else if (act === 'toggle-done') { cfg.openDone = !cfg.openDone; saveCfg(); render(); }
-  else if (act === 'clear-done') { for (const i of doneItems()) deleteLocal('items', i.id); }
+  else if (act === 'clear-done') { const gone = doneItems().map((i) => ({ ...i })); for (const i of gone) deleteLocal('items', i.id); toast(`Изчистени ${gone.length}`, 'Върни', () => gone.forEach((i) => upsertLocal('items', i))); }
   else if (act === 'pick-store') storeSheet('select', cfg.lastStore, (id) => { cfg.lastStore = id; saveCfg(); render(); $('#add-input') && $('#add-input').focus(); });
   else if (act === 'close-sheet') closeSheet();
   else if (act === 'tfilter') { taskFilter = el.dataset.id; render(); }
@@ -1250,8 +1287,9 @@ document.addEventListener('click', (e) => {
   else if (act === 'eedit') { const ev = data.events.find((x) => x.id === el.dataset.id); ev && eventSheet(ev); }
   else if (act === 'agents') agentsSheet();
   else if (act === 'backup') downloadBackup();
+  else if (act === 'have-code') codeSheet();
   else if (act === 'new-note') noteSheet(null);
-  else if (act === 'nopen') location.hash = 'note/' + encodeURIComponent(el.dataset.id);
+  else if (act === 'nopen') { const ck = e.target.closest('.nck i') && e.target.closest('.nck'); if (ck) toggleNoteLine(el.dataset.id, +ck.dataset.line); else location.hash = 'note/' + encodeURIComponent(el.dataset.id); }
   else if (act === 'nedit') { const n = data.notes.find((x) => x.id === el.dataset.id); n && noteSheet(n); }
   else if (act === 'npin') { const n = data.notes.find((x) => x.id === el.dataset.id); n && upsertLocal('notes', { ...n, pinned: !n.pinned, updated_by: cfg.me, updated_at: nowIso() }); }
   else if (act === 'nline') { const ck = e.target.closest('.nck'); if (ck) toggleNoteLine(el.dataset.id, +ck.dataset.line); }
@@ -1277,12 +1315,47 @@ window.addEventListener('hashchange', () => {
 document.addEventListener('visibilitychange', () => { if (!document.hidden && backend === SupaBackend) refresh(); });
 setInterval(() => { if (!document.hidden && route === 'home') render(); }, 60_000);
 
+const localCount = () => data.items.length + data.tasks.length + data.events.length + data.notes.length + data.stores.filter((x) => !DEFAULT_STORES.some((d) => d.id === x.id)).length;
+/** Open an invite: ask before switching families, and ask whether to bring this phone's own things along. */
 async function join(code) {
-  try {
-    const sync = { url: PROJECT.url, key: PROJECT.key, ...JSON.parse(decodeURIComponent(escape(atob(code)))) };
-    history.replaceState(null, '', location.pathname + '#home'); route = 'home';
-    if (await connect(sync, false) && !cfg.me) whoSheet(true);
-  } catch { toast('Линкът за покана не е валиден'); }
+  let sync;
+  try { sync = { url: PROJECT.url, key: PROJECT.key, ...JSON.parse(decodeURIComponent(escape(atob(code)))) }; }
+  catch { return toast('Линкът за покана не е валиден'); }
+  history.replaceState(null, '', location.pathname + '#home'); route = 'home'; render();
+  if (!sync.family || sync.family.length < 20) return toast('Линкът за покана не е валиден');
+  if (cfg.sync && cfg.sync.family === sync.family) return toast('Вече си в това семейство');
+  const go = async (migrate) => { if (cfg.sync) leaveFamily(true); if (await connect(sync, migrate) && !cfg.me) whoSheet(true); };
+  if (cfg.sync) {
+    return openSheet(`<div class="sh-h"><b>Друго семейство?</b></div>
+      <p class="note">Този телефон вече е свързан с друго семейство. Ако минеш към новото, ще виждаш само неговите неща.</p>
+      <div class="row"><button class="pill light" data-act="close-sheet">Остани</button><button class="pill" data-sw>Мини към новото</button></div>`,
+      (sh) => sh.addEventListener('click', (e) => { if (e.target.closest('[data-sw]')) go(false); }));
+  }
+  const n = localCount();
+  if (!n) return go(false);
+  openSheet(`<div class="sh-h"><b>Влизане в семейството</b></div>
+    <p class="note">На този телефон вече има ${n === 1 ? '1 нещо' : n + ' неща'} (покупки, задачи, събития или бележки). Да ги добавя ли към общите, за да ги виждат и другите?</p>
+    <div class="row"><button class="pill light" data-no>Не, остави ги</button><button class="pill" data-yes>Да, добави ги</button></div>`,
+    (sh) => sh.addEventListener('click', (e) => { if (e.target.closest('[data-yes]')) go(true); if (e.target.closest('[data-no]')) go(false); }));
+}
+/** Disconnect this device from the family; what is on the phone stays as a local copy. */
+function leaveFamily(silent) {
+  try { SupaBackend.chan && SupaBackend.chan.unsubscribe(); } catch {}
+  cfg.sync = null; cfg.pushOn = false; saveCfg(); backend = LocalBackend; syncState = 'local'; persist();
+  if (!silent) { closeSheet(true); render(); toast('Излезе от семейството. Нещата остават само на този телефон.'); }
+}
+function codeSheet() {
+  openSheet(`<div class="sh-h"><b>Имам семеен код</b></div>
+    <p class="note">Попитай този, който е свързал семейството: Профил → „Покажи кода“. Или просто отвори линка за покана, който ти е пратил.</p>
+    <div class="fld"><label for="jc">Семеен код</label><input id="jc" autocapitalize="off" autocomplete="off" placeholder="поне 20 знака"></div>
+    <div class="row"><button class="pill light" data-act="close-sheet">Отказ</button><button class="pill" data-jc>Влез</button></div>`, (sh) => {
+    sh.addEventListener('click', (e) => {
+      if (!e.target.closest('[data-jc]')) return;
+      const c = $('#jc', sh).value.trim();
+      if (c.length < 20) return toast('Кодът е поне 20 знака');
+      join(btoa(unescape(encodeURIComponent(JSON.stringify({ family: c })))));
+    });
+  });
 }
 
 // ================= start =================

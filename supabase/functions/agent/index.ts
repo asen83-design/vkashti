@@ -133,16 +133,16 @@ const TOOLS: Tool[] = [
       const r = await db.from("tasks").update({ done: true, done_by: a.name, done_at: nowIso(), updated_at: nowIso() }).eq("family", a.family).eq("id", x.id).select("*");
       if (!r.data?.length) fail("няма такава задача"); await changed(a.family); return taskOut(r.data[0]);
     } },
-  { name: "add_event", write: true, description: "Добавя събитие в календара. date YYYY-MM-DD; start_time/end_time HH:MM или all_day=true; person a/g/k/all; repeat none/weekly/monthly/yearly; remind_min 15/60/1440 или null.",
+  { name: "add_event", write: true, description: "Добавя събитие в календара. date YYYY-MM-DD; start_time/end_time HH:MM или all_day=true; person a/g/k/all; repeat none/daily/weekly/monthly/yearly; remind_min 15/60/1440 или null.",
     inputSchema: obj({ title: { type: "string" }, date: { type: "string" }, start_time: { type: "string" }, end_time: { type: "string" }, all_day: { type: "boolean" },
-      person: PERSON_IN, repeat: { type: "string", enum: ["none", "weekly", "monthly", "yearly"] }, remind_min: { type: ["integer", "null"] } }, ["title", "date"]), run: async (a, x) => {
+      person: PERSON_IN, repeat: { type: "string", enum: ["none", "daily", "weekly", "monthly", "yearly"] }, remind_min: { type: ["integer", "null"] } }, ["title", "date"]), run: async (a, x) => {
       const title = String(x.title || "").trim().slice(0, 140) || fail("title е задължително");
       if (!isDate(x.date)) fail("date трябва да е YYYY-MM-DD");
       const all_day = !!x.all_day || !isTime(x.start_time);
       const e = { id: crypto.randomUUID(), family: a.family, title, person: PEOPLE[x.person] ? x.person : "all", date: x.date, all_day,
         start_time: all_day ? null : x.start_time, end_time: !all_day && isTime(x.end_time) && x.end_time > x.start_time ? x.end_time : null,
         remind_min: x.remind_min === null ? null : [15, 60, 1440].includes(x.remind_min) ? x.remind_min : 60,
-        repeat: ["weekly", "monthly", "yearly"].includes(x.repeat) ? x.repeat : "none", created_by: a.name, created_at: nowIso(), updated_at: nowIso() };
+        repeat: ["daily", "weekly", "monthly", "yearly"].includes(x.repeat) ? x.repeat : "none", created_by: a.name, created_at: nowIso(), updated_at: nowIso() };
       const r = await db.from("events").insert(e); if (r.error) fail(r.error.message);
       await changed(a.family); await notify(a.family, "events", e.id, a.name); return { ...e, family: undefined };
     } },
