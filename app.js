@@ -179,7 +179,7 @@ async function refresh() {
       tasks: fresh.tasks.concat(keep(data.tasks, 'tasks')), events: fresh.events.concat(keep(data.events, 'events')), notes: fresh.notes.concat(keep(data.notes, 'notes')) };
     syncState = SupaBackend.queue.length ? 'offline' : 'online';
   } catch (e) { console.warn(e); syncState = navigator.onLine ? 'error' : 'offline'; }
-  persist(); render();
+  persist(); if (lastAgentAction()) agentInfoAt = Math.min(agentInfoAt, Date.now() - 55e3); render();
 }
 
 // ================= data operations =================
@@ -661,11 +661,10 @@ function homeView() {
       ${data.notes.length ? `<span class="big">${data.notes.length}</span>` : ''}
       <h3>Бележки</h3><p>${(() => { const n = data.notes.slice().sort(noteSort)[0]; return n ? `<b>${esc(n.title || String(n.body).split('\n')[0].replace(/^\s*\[( |x|х)\]\s?/i, ''))}</b>` : 'Рецепти, списъци, идеи'; })()}</p>
     </button>
-    <div class="tile glass wide">
+    <button class="tile glass wide" data-act="agents" id="tile-bb">
       <span class="orb"></span>
-      <div style="flex:1"><h3>Blue Boy<span class="tag-soon">скоро</span></h3>
-      <p>Тук ще пиша напомняния и ще отговарям на въпроси за задачите и пазаруването.</p></div>
-    </div>
+      <div style="flex:1;text-align:left">${agentCardHtml()}</div>
+    </button>
   </div>
   <p class="foot">${syncLabel()} · Създадено от Asen Dimitrov</p>`;
 }
@@ -1141,7 +1140,7 @@ async function agentsSheet() {
       const rv = e.target.closest('[data-revoke]');
       if (rv) {
         const x = await SupaBackend.client.from('agent_keys').update({ revoked: true }).eq('id', rv.dataset.revoke).eq('family', SupaBackend.family);
-        toast(x.error ? 'Неуспешно' : 'Ключът е спрян'); agentsSheet();
+        agentInfoAt = 0; agentInfo = null; toast(x.error ? 'Неуспешно' : 'Ключът е спрян'); agentsSheet();
       }
       if (e.target.closest('[data-mk]')) {
         const name = $('#an', sh).value.trim().replace(/\s+/g, ' ');
@@ -1149,7 +1148,7 @@ async function agentsSheet() {
         const key = newAgentKey();
         const x = await SupaBackend.client.from('agent_keys').insert({ family: SupaBackend.family, name, scope, key_hash: await sha256hex(key), key_hint: key.slice(-4), created_by: cfg.me });
         if (x.error) { console.warn(x.error); return toast('Неуспешно създаване на ключ'); }
-        keyShownSheet(name, scope, key);
+        agentInfoAt = 0; agentInfo = null; keyShownSheet(name, scope, key);
       }
     });
   });
@@ -1182,6 +1181,40 @@ function downloadBackup() {
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   cfg.lastBackup = nowIso(); saveCfg();
   toast(`Копието е свалено: ${data.items.length + data.tasks.length + data.events.length + data.notes.length} записа`);
+}
+
+// ================= Blue Boy card on home =================
+let agentInfo = null, agentInfoAt = 0;
+/** Active agent keys of the family (names + last use). Refreshed at most once a minute. */
+async function loadAgentInfo() {
+  if (!cfg.sync || backend !== SupaBackend || Date.now() - agentInfoAt < 60e3) return;
+  agentInfoAt = Date.now();
+  const r = await SupaBackend.client.from('agent_keys').select('name, scope, last_used, revoked').eq('family', SupaBackend.family);
+  if (r.error) return;
+  agentInfo = (r.data || []).filter((k) => !k.revoked);
+  if (route === 'home') render();
+}
+/** Latest thing any agent added or changed, across tasks, events, notes and shopping. */
+function lastAgentAction() {
+  const bot = (x) => x && !PEOPLE[x];
+  const acts = [];
+  for (const t of data.tasks) if (bot(t.created_by)) acts.push({ who: t.created_by, at: t.created_at, what: `задача „${t.title.replace(/@(асен|галя|крисия|всички)\s*/gi, '')}“` });
+  for (const e of data.events) if (bot(e.created_by)) acts.push({ who: e.created_by, at: e.created_at, what: `в календара „${e.title}“` });
+  for (const n of data.notes) if (bot(n.updated_by || n.created_by)) acts.push({ who: n.updated_by || n.created_by, at: n.updated_at || n.created_at, what: `бележка „${n.title || String(n.body).split('\n')[0]}“` });
+  for (const i of data.items) if (bot(i.added_by)) acts.push({ who: i.added_by, at: i.created_at, what: `за пазаруване „${i.name}“` });
+  return acts.filter((a) => a.at).sort((a, b) => String(b.at).localeCompare(String(a.at)))[0] || null;
+}
+function agentCardHtml() {
+  if (!cfg.sync) return '<h3>Blue Boy</h3><p>Свържи семейството от Профил, за да добавиш AI агент.</p>';
+  loadAgentInfo();
+  const keys = agentInfo || [], last = lastAgentAction();
+  const bb = keys.find((k) => k.name === 'Blue Boy') || keys[0];
+  const name = bb ? bb.name : 'Blue Boy';
+  const status = !agentInfo ? '' : bb ? `<span class="tag-on">● свързан</span>` : '<span class="tag-soon">не е свързан</span>';
+  const line = last ? `🤖 Последно добави ${esc(last.what)} · ${esc(ago(last.at))}`
+    : bb ? (bb.last_used ? `Последно четене ${esc(ago(bb.last_used))}. Още не е добавял нищо.` : 'Свързан, но още не е ползван.')
+    : agentInfo ? 'Натисни, за да свържеш Blue Boy (Muse) със задачите, календара и бележките.' : 'Зареждам…';
+  return `<h3>${esc(name)}${status}${keys.length > 1 ? `<span class="tag-soon">+${keys.length - 1}</span>` : ''}</h3><p>${line}</p>`;
 }
 
 // ================= events =================
@@ -1268,6 +1301,6 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW && !reloaded && !$('.sheet')) { reloaded = true; location.reload(); } });
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((r) => r.update()).catch(() => {});
 }
-window.__vk = { pushState, nextItem, calTileLine, toggleNoteLine, dayItems, get calSel() { return calSel; }, b64ToBytes, parseEntry, detectAssignee, taskState, dueLabel, nextDue, addMonth, get data() { return data; }, cfg }; // for tests
+window.__vk = { pushState, lastAgentAction, nextItem, calTileLine, toggleNoteLine, dayItems, get calSel() { return calSel; }, b64ToBytes, parseEntry, detectAssignee, taskState, dueLabel, nextDue, addMonth, get data() { return data; }, cfg }; // for tests
 start();
 })();

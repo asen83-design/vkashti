@@ -321,3 +321,5 @@ input,select{font:inherit;color:inherit}
 .pinb{font-size:18px;width:40px;height:40px;border-radius:50%;opacity:.35;filter:grayscale(1)}
 .pinb.on{opacity:1;filter:none;background:rgba(18,20,23,.06)}
 .tile p .nextl{display:block;margin-top:3px;color:var(--ink2)}
+.tag-on{font:600 11px var(--text);color:#0f7a52;margin-left:6px}
+button.tile.wide{width:100%;font:inherit;color:inherit}
