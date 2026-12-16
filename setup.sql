@@ -166,3 +166,24 @@ create policy family_agent_keys on public.agent_keys for all
 grant select, insert, update, delete on public.agent_keys to anon;
 grant select, insert, update, delete on public.agent_keys, public.items, public.stores to service_role;
 select 'ok' as done;
+-- ===== Бележки (v6) =====
+create table if not exists public.notes (
+  id text not null,
+  family text not null,
+  title text default '',
+  body text default '',
+  color text default 'yellow',
+  pinned boolean default false,
+  created_by text,
+  created_at timestamptz default now(),
+  updated_by text,
+  updated_at timestamptz default now(),
+  primary key (family, id)
+);
+alter table public.notes enable row level security;
+drop policy if exists family_notes on public.notes;
+create policy family_notes on public.notes for all
+  using (length(family) >= 20 and family = public.req_family())
+  with check (length(family) >= 20 and family = public.req_family());
+grant select, insert, update, delete on public.notes to anon, service_role;
+select 'ok' as done;

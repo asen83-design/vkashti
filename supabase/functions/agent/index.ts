@@ -159,6 +159,29 @@ const TOOLS: Tool[] = [
   { name: "check_shopping_item", write: true, description: "Отбелязва нещо от пазарния списък като купено (по id).", inputSchema: obj({ id: { type: "string" } }, ["id"]), run: async (a, x) => {
       const r = await db.from("items").update({ done: true, done_by: a.name, done_at: nowIso(), updated_at: nowIso() }).eq("family", a.family).eq("id", x.id).select("id, name");
       if (!r.data?.length) fail("няма такова нещо в списъка"); await changed(a.family); return r.data[0];
+    } },  { name: "list_notes", description: "Бележките на семейството (закачените първо). search: търси в заглавие и текст. Чеклист редовете започват с [ ] или [x].",
+    inputSchema: obj({ search: { type: "string" } }), run: async (a, x) => {
+      const { data } = await db.from("notes").select("id, title, body, color, pinned, created_by, updated_at").eq("family", a.family);
+      const q = String(x.search || "").toLowerCase();
+      return (data || []).filter((n) => !q || (n.title + "\n" + n.body).toLowerCase().includes(q))
+        .sort((p, r) => Number(r.pinned) - Number(p.pinned) || String(r.updated_at).localeCompare(String(p.updated_at)));
+    } },
+  { name: "add_note", write: true, description: "Нова бележка на таблото. title и/или body. За чеклист всеки ред започва с \"[ ] \". color: yellow/pink/blue/green/orange/violet.",
+    inputSchema: obj({ title: { type: "string" }, body: { type: "string" }, color: { type: "string", enum: ["yellow", "pink", "blue", "green", "orange", "violet"] }, pinned: { type: "boolean" } }), run: async (a, x) => {
+      const title = String(x.title || "").trim().slice(0, 80), body = String(x.body || "").slice(0, 10000);
+      if (!title && !body.trim()) fail("нужно е заглавие или текст");
+      const n = { id: crypto.randomUUID(), family: a.family, title, body, color: ["yellow", "pink", "blue", "green", "orange", "violet"].includes(x.color) ? x.color : "yellow",
+        pinned: !!x.pinned, created_by: a.name, created_at: nowIso(), updated_by: a.name, updated_at: nowIso() };
+      const r = await db.from("notes").insert(n); if (r.error) fail(r.error.message);
+      await changed(a.family); return { ...n, family: undefined };
+    } },
+  { name: "append_to_note", write: true, description: "Добавя текст в края на съществуваща бележка (по id). За нов ред в чеклист подай \"[ ] нещо\".",
+    inputSchema: obj({ id: { type: "string" }, text: { type: "string" } }, ["id", "text"]), run: async (a, x) => {
+      const { data: n } = await db.from("notes").select("body").eq("family", a.family).eq("id", x.id).maybeSingle();
+      if (!n) fail("няма такава бележка");
+      const body = (n!.body ? n!.body.replace(/\s+$/, "") + "\n" : "") + String(x.text || "").trim();
+      const r = await db.from("notes").update({ body: body.slice(0, 10000), updated_by: a.name, updated_at: nowIso() }).eq("family", a.family).eq("id", x.id).select("id, title, body");
+      if (r.error) fail(r.error.message); await changed(a.family); return r.data![0];
     } },
 ];
 const TR: Record<string, string> = { а: "a", б: "b", в: "v", г: "g", д: "d", е: "e", ж: "zh", з: "z", и: "i", й: "y", к: "k", л: "l", м: "m", н: "n", о: "o", п: "p",
