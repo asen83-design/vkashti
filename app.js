@@ -858,7 +858,7 @@ function connectSheet() {
 }
 
 function randomCode() {
-  const a = new Uint8Array(18); crypto.getRandomValues(a);
+  const a = new Uint8Array(24); crypto.getRandomValues(a);
   return Array.from(a, (b) => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
 }
 
