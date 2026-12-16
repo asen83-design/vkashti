@@ -53,3 +53,37 @@ create policy family_items on public.items for all
 grant usage on schema public to anon;
 grant select, insert, update, delete on public.stores, public.items to anon;
 grant execute on function public.req_family() to anon;
+
+-- ===== Задачи (v2) =====
+create table if not exists public.tasks (
+  id text primary key,
+  family text not null,
+  title text not null,
+  assignee text default 'all',
+  created_by text,
+  created_at timestamptz default now(),
+  due_date date,
+  due_time time,
+  remind boolean default true,
+  repeat text default 'none',
+  next_id text,
+  done boolean default false,
+  done_by text,
+  done_at timestamptz,
+  updated_at timestamptz default now()
+);
+create index if not exists tasks_family on public.tasks(family);
+alter table public.tasks enable row level security;
+drop policy if exists family_tasks on public.tasks;
+create policy family_tasks on public.tasks for all
+  using (length(family) >= 20 and family = public.req_family())
+  with check (length(family) >= 20 and family = public.req_family());
+grant select, insert, update, delete on public.tasks to anon;
+-- ===== v2.1: ключ (family, id), за да има повече от едно семейство =====
+-- Връщане: alter table public.X drop constraint X_pkey, add primary key (id);
+delete from public.stores where family like 'test%';
+delete from public.items  where family like 'test%';
+delete from public.tasks  where family like 'test%';
+alter table public.stores drop constraint if exists stores_pkey, add primary key (family, id);
+alter table public.items  drop constraint if exists items_pkey,  add primary key (family, id);
+alter table public.tasks  drop constraint if exists tasks_pkey,  add primary key (family, id);

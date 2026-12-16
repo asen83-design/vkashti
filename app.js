@@ -72,7 +72,9 @@ function parseEntry(text) {
 // ================= state =================
 const cfg = LS.get('vk.cfg', { me: null, sync: null, lastStore: 'lidl', openDone: false });
 const saveCfg = () => LS.set('vk.cfg', cfg);
-let data = LS.get('vk.data', null) || { stores: DEFAULT_STORES.slice(), items: [] };
+let data = LS.get('vk.data', null) || { stores: DEFAULT_STORES.slice(), items: [], tasks: [] };
+if (!data.tasks) data.tasks = [];
+let taskFilter = 'all';
 let route = location.hash.replace('#', '') || 'home';
 let filter = 'all';
 let syncState = 'local'; // local | online | offline | error
@@ -106,23 +108,28 @@ const SupaBackend = {
   },
   toRow(table, r) {
     if (table === 'stores') return { id: r.id, family: this.family, name: r.name, domain: r.domain || null, color: r.color, grp: r.grp, ord: r.ord, hidden: !!r.hidden, updated_at: nowIso() };
+    if (table === 'tasks') return { id: r.id, family: this.family, title: r.title, assignee: r.assignee, created_by: r.created_by, created_at: r.created_at,
+      due_date: r.due_date || null, due_time: r.due_time || null, remind: !!r.remind, repeat: r.repeat || 'none', next_id: r.next_id || null,
+      done: !!r.done, done_by: r.done_by || null, done_at: r.done_at || null, updated_at: nowIso() };
     return { id: r.id, family: this.family, name: r.name, qty: r.qty || '', note: r.note || '', store_id: r.store_id, added_by: r.added_by,
       created_at: r.created_at, done: !!r.done, done_by: r.done_by || null, done_at: r.done_at || null, updated_at: nowIso() };
   },
   async fetchAll() {
     await this.flush();
-    const [s, i] = await Promise.all([
+    const [s, i, t] = await Promise.all([
       this.client.from('stores').select('*').eq('family', this.family),
       this.client.from('items').select('*').eq('family', this.family),
+      this.client.from('tasks').select('*').eq('family', this.family),
     ]);
     if (s.error || i.error) throw (s.error || i.error);
+    const tasks = t.error ? (console.warn('tasks', t.error), data.tasks) : t.data.map((r) => ({ ...r, due_time: r.due_time ? String(r.due_time).slice(0, 5) : null }));
     let stores = s.data.map((r) => ({ ...r, domain: r.domain || '' }));
     if (!stores.length) { // first run for this family: seed the default stores
       stores = DEFAULT_STORES.slice();
       const r = await this.client.from('stores').upsert(stores.map((x) => this.toRow('stores', x)));
       if (r.error) throw r.error;
     }
-    return { stores, items: i.data };
+    return { stores, items: i.data, tasks };
   },
   async run(op) {
     const q = op.kind === 'put'
@@ -156,7 +163,8 @@ async function refresh() {
     // keep local optimistic rows still waiting in the queue
     const pending = new Set(SupaBackend.queue.filter((o) => o.kind === 'put').map((o) => o.row.id));
     const keep = (arr, t) => arr.filter((r) => pending.has(r.id) && !fresh[t].some((x) => x.id === r.id));
-    data = { stores: fresh.stores.concat(keep(data.stores, 'stores')), items: fresh.items.concat(keep(data.items, 'items')) };
+    data = { stores: fresh.stores.concat(keep(data.stores, 'stores')), items: fresh.items.concat(keep(data.items, 'items')),
+      tasks: fresh.tasks.concat(keep(data.tasks, 'tasks')) };
     syncState = SupaBackend.queue.length ? 'offline' : 'online';
   } catch (e) { console.warn(e); syncState = navigator.onLine ? 'error' : 'offline'; }
   persist(); render();
@@ -192,6 +200,72 @@ function toggleItem(id) {
 /** Bought items older than 7 days are removed so the list never grows forever. */
 function housekeeping() {
   for (const it of data.items.filter((i) => i.done && Date.now() - new Date(i.done_at) > 7 * DAY)) deleteLocal('items', it.id);
+  for (const t of data.tasks.filter((x) => x.done && Date.now() - new Date(x.done_at) > 30 * DAY)) deleteLocal('tasks', t.id);
+}
+
+
+// ================= tasks =================
+const pad2 = (n) => String(n).padStart(2, '0');
+const ymd = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const hhmm = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+const parseYmd = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const addDays = (s, n) => { const d = parseYmd(s); d.setDate(d.getDate() + n); return ymd(d); };
+function addMonth(s) {
+  const d = parseYmd(s); const day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth() + 1);
+  d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); return ymd(d);
+}
+const nextDue = (s, rep) => (rep === 'daily' ? addDays(s, 1) : rep === 'weekly' ? addDays(s, 7) : addMonth(s));
+const endOfWeek = (now) => { const d = new Date(now); d.setDate(d.getDate() + ((7 - d.getDay()) % 7)); return ymd(d); };
+const REPEAT = { none: 'Не', daily: 'Всеки ден', weekly: 'Всяка седмица', monthly: 'Всеки месец' };
+const REPEAT_SHORT = { daily: 'всеки ден', weekly: 'всяка седмица', monthly: 'всеки месец' };
+const WHO = { a: 'Асен', g: 'Галя', k: 'Крисия', all: 'Всички' };
+const DSHORT = ['нд', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+const MSHORT = ['яну', 'фев', 'мар', 'апр', 'май', 'юни', 'юли', 'авг', 'сеп', 'окт', 'ное', 'дек'];
+const mentionKey = (n) => ({ 'асен': 'a', 'галя': 'g', 'крисия': 'k', 'всички': 'all' }[n.toLowerCase()]);
+/** "@Крисия подреди си стаята" → 'k' (first mention wins). */
+function detectAssignee(title) { const m = String(title).match(/@(асен|галя|крисия|всички)/i); return m ? mentionKey(m[1]) : null; }
+function titleHtml(t) {
+  return esc(t).replace(/@(асен|галя|крисия|всички)/gi, (all, n) => `<span class="mention m-${mentionKey(n)}">${all}</span>`);
+}
+/** late | today | later | nodate | done */
+function taskState(t, now = new Date()) {
+  if (t.done) return 'done';
+  if (!t.due_date) return 'nodate';
+  const today = ymd(now);
+  if (t.due_date < today) return 'late';
+  if (t.due_date === today) return t.due_time && t.due_time < hhmm(now) ? 'late' : 'today';
+  return 'later';
+}
+function dueLabel(t, now = new Date()) {
+  if (!t.due_date) return '';
+  const diff = Math.round((parseYmd(t.due_date) - parseYmd(ymd(now))) / DAY);
+  const d = parseYmd(t.due_date);
+  let s = diff === 0 ? '' : diff === 1 ? 'утре' : diff === -1 ? 'вчера' : diff < -1 && diff > -7 ? `преди ${-diff} дни`
+    : `${DSHORT[d.getDay()]}, ${d.getDate()} ${MSHORT[d.getMonth()]}`;
+  if (t.due_time) s = diff === 0 ? `до ${t.due_time}` : `${s} ${t.due_time}`;
+  return s || 'днес';
+}
+const forPerson = (t, p) => p === 'all' || t.assignee === p || t.assignee === 'all';
+const openTasks = () => data.tasks.filter((t) => !t.done);
+
+/** Tick or untick. Ticking a repeating task creates the next one; unticking removes it again. */
+function toggleTask(id) {
+  const t = data.tasks.find((x) => x.id === id); if (!t) return;
+  if (!t.done) {
+    let next_id = null;
+    if (t.repeat && t.repeat !== 'none') {
+      const today = ymd(new Date());
+      let nd = nextDue(t.due_date || today, t.repeat);
+      for (let g = 0; nd < today && g < 500; g++) nd = nextDue(nd, t.repeat);
+      next_id = uid();
+      upsertLocal('tasks', { ...t, id: next_id, due_date: nd, done: false, done_by: null, done_at: null, next_id: null, created_at: nowIso() });
+    }
+    upsertLocal('tasks', { ...t, done: true, done_by: cfg.me, done_at: nowIso(), next_id });
+  } else {
+    const nx = t.next_id && data.tasks.find((x) => x.id === t.next_id && !x.done);
+    if (nx) deleteLocal('tasks', nx.id);
+    upsertLocal('tasks', { ...t, done: false, done_by: null, done_at: null, next_id: null });
+  }
 }
 
 // ================= rendering =================
@@ -236,15 +310,21 @@ function homeView() {
     : top && storeById(top[0]) ? `<b>${top[1]} в ${esc(storeById(top[0]).name)}</b>${open.length > top[1] ? ` · ${open.length - top[1]} другаде` : ''}`
     : `${plural(open.length, 'нещо', 'неща')}`;
   const tomorrow = new Date(now.getTime() + DAY);
+  const tOpen = openTasks();
+  const forMe = tOpen.filter((t) => forPerson(t, cfg.me)).length;
+  const late = tOpen.filter((t) => taskState(t, now) === 'late').length;
+  const taskLine = !tOpen.length ? 'Няма отворени задачи'
+    : `<b>${forMe} за теб</b>${late ? ` · ${late} ${late === 1 ? 'закъсняла' : 'закъснели'}` : ''}`;
   return `
   <div class="top">
     <div class="hello"><small>${esc(longDate(now))}</small><h1>${greeting(now)},<br>${esc(PEOPLE[cfg.me]?.name || '')}</h1></div>
     ${avatars()}
   </div>
   <div class="grid">
-    <button class="tile glass soon" data-act="soon" data-what="Задачите">
+    <button class="tile glass" data-act="go" data-to="tasks" id="tile-tasks">
       <span class="ico" style="background:var(--tasks);--sh:rgba(24,182,122,.35)">${ICON.tasks}</span>
-      <h3>Задачи</h3><p>Скоро</p>
+      ${tOpen.length ? `<span class="big">${tOpen.length}</span>` : ''}
+      <h3>Задачи</h3><p>${taskLine}</p>
     </button>
     <button class="tile glass" data-act="go" data-to="shop" id="tile-shop">
       <span class="ico" style="background:var(--shop);--sh:rgba(255,138,31,.38)">${ICON.shop}</span>
@@ -318,12 +398,118 @@ function itemRow(i) {
   </div>`;
 }
 
+
+function tasksView() {
+  const now = new Date();
+  const list = data.tasks.filter((t) => forPerson(t, taskFilter));
+  const g = { late: [], today: [], later: [], nodate: [] };
+  for (const t of list) { const st = taskState(t, now); if (st !== 'done') g[st].push(t); }
+  const byDue = (a, b) => (a.due_date + (a.due_time || '99')).localeCompare(b.due_date + (b.due_time || '99'));
+  g.late.sort(byDue); g.today.sort(byDue); g.later.sort(byDue);
+  g.nodate.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+  const doneToday = list.filter((t) => t.done && t.done_at && ymd(new Date(t.done_at)) === ymd(now))
+    .sort((a, b) => new Date(b.done_at) - new Date(a.done_at));
+  const open = openTasks().length;
+  const week = data.tasks.filter((t) => t.done && Date.now() - new Date(t.done_at) < 7 * DAY).length;
+  const filters = [['all', 'Всички'], [cfg.me, 'Моите'], ...['a', 'g', 'k'].filter((p) => p !== cfg.me).map((p) => [p, WHO[p]])];
+  const sec = (label, arr) => arr.length ? `<div class="lbl">${label}</div><section class="card">${arr.map((t, n) => (n ? '<div class="sep"></div>' : '') + taskRow(t, now)).join('')}</section>` : '';
+  const any = g.late.length + g.today.length + g.later.length + g.nodate.length + doneToday.length;
+  return `
+  <div class="hdr"><button class="round-btn" data-act="go" data-to="home" aria-label="Назад">${ICON.back}</button><span class="sp"></span>${avatars('sm')}</div>
+  <div class="title"><h1>Задачи</h1><small>${open ? plural(open, 'отворена', 'отворени') : 'Няма отворени'}${week ? ` · ${week} ${week === 1 ? 'свършена' : 'свършени'} тази седмица` : ''}</small></div>
+  <nav class="seg">${filters.map(([k, l]) => `<button class="${taskFilter === k ? 'on' : ''}" data-act="tfilter" data-id="${k}">${k !== 'all' ? `<i class="dotp" style="background:var(--${{ a: 'asen', g: 'galya', k: 'krisia' }[k]})"></i>` : ''}${esc(l)}</button>`).join('')}</nav>
+  ${sec('ЗАКЪСНЕЛИ', g.late)}${sec('ДНЕС', g.today)}${sec('ПРЕДСТОЯЩИ', g.later)}${sec('БЕЗ СРОК', g.nodate)}${sec('СВЪРШЕНИ ДНЕС', doneToday)}
+  ${any ? '' : `<div class="empty"><b>Няма задачи</b>Натисни + и напиши например „@Крисия подреди си стаята“.</div>`}
+  <button class="fab" data-act="new-task" aria-label="Нова задача">${ICON.plus}</button>`;
+}
+
+function taskRow(t, now) {
+  const st = taskState(t, now);
+  const tags = [];
+  if (st !== 'done' && t.due_date) tags.push(`<span class="tag ${st === 'late' ? 'late' : 'when'}">${esc(dueLabel(t, now))}</span>`);
+  if (t.repeat && t.repeat !== 'none') tags.push(`<span class="tag when">↻ ${REPEAT_SHORT[t.repeat]}</span>`);
+  if (st !== 'done') {
+    const mentioned = /@(асен|галя|крисия|всички)/i.test(t.title);
+    if (mentioned && t.created_by && t.created_by !== cfg.me) tags.push(`<span class="tag who ${PEOPLE[t.created_by]?.cls || ''}">от ${esc(WHO[t.created_by] || '')}</span>`);
+    else if (!mentioned) tags.push(`<span class="tag who ${t.assignee === 'all' ? 'c-all' : PEOPLE[t.assignee]?.cls || ''}">${esc(WHO[t.assignee] || '')}</span>`);
+  }
+  return `<div class="tk ${t.done ? 'done' : ''}">
+    <button class="box ${t.done ? 'ck' : ''}" data-act="tcheck" data-id="${esc(t.id)}" aria-label="${t.done ? 'Върни' : 'Свършено'}: ${esc(t.title)}"></button>
+    <button class="tbody" data-act="tedit" data-id="${esc(t.id)}"><span class="nm">${titleHtml(t.title)}</span>${tags.length ? `<span class="meta">${tags.join('')}</span>` : ''}</button>
+    ${t.done ? avatar(t.done_by, 'xs') : ''}
+  </div>`;
+}
+
+function taskSheet(orig) {
+  const now = new Date();
+  const t = orig ? { ...orig } : { id: uid(), title: '', assignee: cfg.me, created_by: cfg.me, created_at: nowIso(), due_date: null, due_time: null,
+    remind: true, repeat: 'none', next_id: null, done: false, done_by: null, done_at: null };
+  let manualWho = !!orig;
+  const today = ymd(now), tomorrow = addDays(today, 1), week = endOfWeek(now);
+  const dueKind = () => !t.due_date ? 'none' : t.due_date === today ? 'today' : t.due_date === tomorrow ? 'tomorrow' : t.due_date === week ? 'week' : 'date';
+  const draw = () => `
+    <div class="sh-h"><b>${orig ? 'Задача' : 'Нова задача'}</b></div>
+    <input class="tin" id="tt" value="${esc(t.title)}" placeholder="Какво трябва да се направи?" maxlength="140" autocomplete="off">
+    <div class="hintx">Напиши @ и име, за да отбележиш някого</div>
+    <div class="grp">За кого</div>
+    <div class="whos">${['a', 'g', 'k', 'all'].map((p) => `<button class="wc2 ${t.assignee === p ? 'on' : ''}" data-who="${p}">${p === 'all' ? '<i class="allc">✶</i>' : avatar(p, 'sm2')}${WHO[p]}</button>`).join('')}</div>
+    <div class="grp">Срок</div>
+    <div class="chs">${[['none', 'Без срок'], ['today', 'Днес'], ['tomorrow', 'Утре'], ['week', 'Тази седмица'], ['date', 'Дата…']]
+      .map(([k, l]) => `<button class="${dueKind() === k ? 'on' : ''}" data-due="${k}">${l}</button>`).join('')}</div>
+    ${dueKind() === 'date' ? `<input type="date" class="din" id="td" value="${esc(t.due_date || '')}" min="${today}">` : ''}
+    ${t.due_date ? `<div class="row2"><span class="lbl2">Час</span><input type="time" class="tm2" id="tm" value="${esc(t.due_time || '')}">
+      <span class="lbl2" style="margin-left:auto">Напомни</span><button class="sw ${t.remind ? 'on' : ''}" data-remind aria-label="Напомни"><i></i></button></div>` : ''}
+    <div class="grp">Повтаряне</div>
+    <div class="chs">${Object.entries(REPEAT).map(([k, l]) => `<button class="${t.repeat === k ? 'on' : ''}" data-rep="${k}">${l}</button>`).join('')}</div>
+    ${orig ? `<p class="note">Създадена от ${esc(WHO[t.created_by] || '—')} · ${esc(ago(t.created_at))}</p>` : ''}
+    <div class="row">${orig ? '<button class="pill danger" data-del>Изтрий</button>' : ''}<button class="pill" data-save style="flex:2">${orig ? 'Запази' : 'Добави задачата'}</button></div>`;
+  openSheet(`<div class="tsheet">${draw()}</div>`, (sh) => {
+    const box = $('.tsheet', sh);
+    const redraw = (focusTitle) => {
+      const pos = $('#tt', box).selectionStart; box.innerHTML = draw();
+      if (focusTitle) { const i = $('#tt', box); i.focus(); i.setSelectionRange(pos, pos); }
+    };
+    if (!orig) setTimeout(() => $('#tt', box).focus(), 50);
+    box.addEventListener('input', (e) => {
+      if (e.target.id === 'tt') {
+        t.title = e.target.value;
+        const w = detectAssignee(t.title);
+        if (w && !manualWho && w !== t.assignee) { t.assignee = w; redraw(true); }
+      }
+      if (e.target.id === 'td') t.due_date = e.target.value || null;
+      if (e.target.id === 'tm') t.due_time = e.target.value || null;
+    });
+    box.addEventListener('click', (e) => {
+      const w = e.target.closest('[data-who]'); if (w) { t.assignee = w.dataset.who; manualWho = true; redraw(); }
+      const d = e.target.closest('[data-due]');
+      if (d) {
+        const k = d.dataset.due;
+        t.due_date = { none: null, today, tomorrow, week, date: t.due_date && ![today, tomorrow, week].includes(t.due_date) ? t.due_date : addDays(today, 2) }[k];
+        if (!t.due_date) t.due_time = null;
+        redraw();
+      }
+      if (e.target.closest('[data-remind]')) { t.remind = !t.remind; redraw(); }
+      const r = e.target.closest('[data-rep]'); if (r) { t.repeat = r.dataset.rep; redraw(); }
+      if (e.target.closest('[data-del]')) {
+        const copy = { ...orig }; deleteLocal('tasks', orig.id); closeSheet();
+        toast('Задачата е изтрита', 'Върни', () => upsertLocal('tasks', copy));
+      }
+      if (e.target.closest('[data-save]')) {
+        t.title = $('#tt', box).value.trim().replace(/\s+/g, ' ');
+        if (!t.title) { $('#tt', box).focus(); return; }
+        upsertLocal('tasks', t); closeSheet();
+      }
+    });
+    box.addEventListener('keydown', (e) => { if (e.target.id === 'tt' && e.key === 'Enter') { e.preventDefault(); $('[data-save]', box).click(); } });
+  });
+}
+
 function render() {
   if (!cfg.me) { app().innerHTML = ''; if (!$('.sheet')) whoSheet(true); return; }
-  $('#wall').dataset.v = route === 'shop' ? 'shop' : 'home';
+  $('#wall').dataset.v = route === 'shop' ? 'shop' : route === 'tasks' ? 'tasks' : 'home';
   const keepFocus = document.activeElement && document.activeElement.id === 'add-input';
   const draft = $('#add-input') ? $('#add-input').value : '';
-  app().innerHTML = route === 'shop' ? shopView() : homeView();
+  app().innerHTML = route === 'shop' ? shopView() : route === 'tasks' ? tasksView() : homeView();
   if (route === 'shop') { const inp = $('#add-input'); inp.value = draft; if (keepFocus) inp.focus(); }
 }
 
@@ -478,6 +664,7 @@ function randomCode() {
 async function connect(sync, migrate) {
   if (!window.supabase) { toast('Няма връзка с интернет'); return false; }
   const prevItems = migrate ? data.items.slice() : [];
+  const prevTasks = migrate ? data.tasks.slice() : [];
   cfg.sync = sync; saveCfg();
   backend = SupaBackend;
   try {
@@ -485,6 +672,7 @@ async function connect(sync, migrate) {
     await refresh();
     if (syncState === 'error') throw new Error('sync');
     for (const it of prevItems) if (!data.items.some((x) => x.id === it.id)) upsertLocal('items', it);
+    for (const t of prevTasks) if (!data.tasks.some((x) => x.id === t.id)) upsertLocal('tasks', t);
     closeSheet(); toast('Свързано ✓'); return true;
   } catch (e) {
     console.warn(e); cfg.sync = null; saveCfg(); backend = LocalBackend; syncState = 'local';
@@ -515,6 +703,10 @@ document.addEventListener('click', (e) => {
   else if (act === 'clear-done') { for (const i of doneItems()) deleteLocal('items', i.id); }
   else if (act === 'pick-store') storeSheet('select', cfg.lastStore, (id) => { cfg.lastStore = id; saveCfg(); render(); $('#add-input') && $('#add-input').focus(); });
   else if (act === 'close-sheet') closeSheet();
+  else if (act === 'tfilter') { taskFilter = el.dataset.id; render(); }
+  else if (act === 'tcheck') toggleTask(el.dataset.id);
+  else if (act === 'tedit') { const t = data.tasks.find((x) => x.id === el.dataset.id); t && taskSheet(t); }
+  else if (act === 'new-task') taskSheet(null);
 });
 document.addEventListener('submit', (e) => {
   if (e.target.id !== 'add-form') return;
@@ -553,6 +745,6 @@ async function start() {
   housekeeping();
 }
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-window.__vk = { parseEntry, get data() { return data; }, cfg }; // for tests
+window.__vk = { parseEntry, detectAssignee, taskState, dueLabel, nextDue, addMonth, get data() { return data; }, cfg }; // for tests
 start();
 })();
