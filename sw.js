@@ -1,6 +1,6 @@
 /* Вкъщи service worker: the app works offline; data syncs when the connection returns. */
-const V = 'vk-v7';
-const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'fonts.css', 'manifest.json', 'vendor/supabase.js',
+const V = 'vk-v8';
+const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'cal-core.js', 'fonts.css', 'manifest.json', 'vendor/supabase.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
   ...['lidl.bg','kaufland.bg','billa.bg','tmarket.bg','fantastico.bg','metro.bg','dm-drogeriemarkt.bg','lillydrogerie.bg','subra.bg','praktiker.bg','mr-bricolage.bg','jysk.bg','technopolis.bg'].map((d) => 'logos/' + d + '.png')];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(V).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));

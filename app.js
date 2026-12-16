@@ -72,8 +72,9 @@ function parseEntry(text) {
 // ================= state =================
 const cfg = LS.get('vk.cfg', { me: null, sync: null, lastStore: 'lidl', openDone: false });
 const saveCfg = () => LS.set('vk.cfg', cfg);
-let data = LS.get('vk.data', null) || { stores: DEFAULT_STORES.slice(), items: [], tasks: [] };
+let data = LS.get('vk.data', null) || { stores: DEFAULT_STORES.slice(), items: [], tasks: [], events: [] };
 if (!data.tasks) data.tasks = [];
+if (!data.events) data.events = [];
 let taskFilter = 'all';
 let route = location.hash.replace('#', '') || 'home';
 let filter = 'all';
@@ -111,25 +112,31 @@ const SupaBackend = {
     if (table === 'tasks') return { id: r.id, family: this.family, title: r.title, assignee: r.assignee, created_by: r.created_by, created_at: r.created_at,
       due_date: r.due_date || null, due_time: r.due_time || null, remind: !!r.remind, repeat: r.repeat || 'none', next_id: r.next_id || null,
       done: !!r.done, done_by: r.done_by || null, done_at: r.done_at || null, updated_at: nowIso() };
+    if (table === 'events') return { id: r.id, family: this.family, title: r.title, person: r.person, date: r.date, all_day: !!r.all_day,
+      start_time: r.start_time || null, end_time: r.end_time || null, remind_min: r.remind_min ?? null, repeat: r.repeat || 'none',
+      created_by: r.created_by, created_at: r.created_at, updated_at: nowIso() };
     return { id: r.id, family: this.family, name: r.name, qty: r.qty || '', note: r.note || '', store_id: r.store_id, added_by: r.added_by,
       created_at: r.created_at, done: !!r.done, done_by: r.done_by || null, done_at: r.done_at || null, updated_at: nowIso() };
   },
   async fetchAll() {
     await this.flush();
-    const [s, i, t] = await Promise.all([
+    const [s, i, t, ev] = await Promise.all([
       this.client.from('stores').select('*').eq('family', this.family),
       this.client.from('items').select('*').eq('family', this.family),
       this.client.from('tasks').select('*').eq('family', this.family),
+      this.client.from('events').select('*').eq('family', this.family),
     ]);
     if (s.error || i.error) throw (s.error || i.error);
     const tasks = t.error ? (console.warn('tasks', t.error), data.tasks) : t.data.map((r) => ({ ...r, due_time: r.due_time ? String(r.due_time).slice(0, 5) : null }));
+    const hm = (x) => (x ? String(x).slice(0, 5) : null);
+    const events = ev.error ? (console.warn('events', ev.error), data.events) : ev.data.map((r) => ({ ...r, start_time: hm(r.start_time), end_time: hm(r.end_time) }));
     let stores = s.data.map((r) => ({ ...r, domain: r.domain || '' }));
     if (!stores.length) { // first run for this family: seed the default stores
       stores = DEFAULT_STORES.slice();
       const r = await this.client.from('stores').upsert(stores.map((x) => this.toRow('stores', x)));
       if (r.error) throw r.error;
     }
-    return { stores, items: i.data, tasks };
+    return { stores, items: i.data, tasks, events };
   },
   async run(op) {
     const q = op.kind === 'put'
@@ -164,7 +171,7 @@ async function refresh() {
     const pending = new Set(SupaBackend.queue.filter((o) => o.kind === 'put').map((o) => o.row.id));
     const keep = (arr, t) => arr.filter((r) => pending.has(r.id) && !fresh[t].some((x) => x.id === r.id));
     data = { stores: fresh.stores.concat(keep(data.stores, 'stores')), items: fresh.items.concat(keep(data.items, 'items')),
-      tasks: fresh.tasks.concat(keep(data.tasks, 'tasks')) };
+      tasks: fresh.tasks.concat(keep(data.tasks, 'tasks')), events: fresh.events.concat(keep(data.events, 'events')) };
     syncState = SupaBackend.queue.length ? 'offline' : 'online';
   } catch (e) { console.warn(e); syncState = navigator.onLine ? 'error' : 'offline'; }
   persist(); render();
@@ -201,6 +208,8 @@ function toggleItem(id) {
 function housekeeping() {
   for (const it of data.items.filter((i) => i.done && Date.now() - new Date(i.done_at) > 7 * DAY)) deleteLocal('items', it.id);
   for (const t of data.tasks.filter((x) => x.done && Date.now() - new Date(x.done_at) > 30 * DAY)) deleteLocal('tasks', t.id);
+  const yearAgo = ymd(new Date(Date.now() - 365 * DAY));
+  for (const e of data.events.filter((x) => (x.repeat || 'none') === 'none' && x.date < yearAgo)) deleteLocal('events', e.id);
 }
 
 
@@ -268,6 +277,192 @@ function toggleTask(id) {
   }
 }
 
+// ================= calendar =================
+const K = window.VKCal;
+const REPEAT_EV = { none: 'Не', weekly: 'Всяка седмица', monthly: 'Всеки месец', yearly: 'Всяка година' };
+const REPEAT_EV_SHORT = { daily: 'всеки ден', weekly: 'всяка седмица', monthly: 'всеки месец', yearly: 'всяка година' };
+const REMIND = [[null, 'Не'], [15, '15 мин'], [60, '1 час'], [1440, '1 ден']];
+const PCOLOR = { a: 'var(--asen)', g: 'var(--galya)', k: 'var(--krisia)', all: 'linear-gradient(var(--asen),var(--galya),var(--krisia))' };
+let calSel = ymd(new Date()), calMode = 'list', calMonth = calSel.slice(0, 7), calFilter = 'all';
+const evFor = (e, p) => p === 'all' || e.person === p || e.person === 'all';
+const weekStart = (s) => { const d = K.parseYmd(s); return addDays(s, -((d.getDay() + 6) % 7)); };
+const remindLabel = (m) => (m == null ? '' : m >= 1440 ? '1 ден преди' : m >= 60 ? '1 час преди' : `${m} мин преди`);
+/** Всичко за един ден: празник, събития (с повторенията) и задачите с този срок. */
+function dayItems(d, who = calFilter) {
+  const evs = data.events.filter((e) => evFor(e, who) && K.occursOn(e, d))
+    .sort((a, b) => (a.all_day ? '' : a.start_time || '99').localeCompare(b.all_day ? '' : b.start_time || '99'));
+  const tasks = data.tasks.filter((t) => t.due_date === d && forPerson(t, who));
+  return { holiday: K.holidayOn(d), evs, tasks };
+}
+function dayDots(d) {
+  const { evs, tasks } = dayItems(d);
+  const ps = [...new Set(evs.map((e) => e.person).concat(tasks.filter((t) => !t.done).map((t) => t.assignee)))]
+    .flatMap((p) => (p === 'all' ? ['a', 'g', 'k'] : [p]));
+  return `<span class="dots">${[...new Set(ps)].slice(0, 3).map((p) => `<i style="background:${PCOLOR[p]}"></i>`).join('')}</span>`;
+}
+function dayTitle(d) {
+  const today = ymd(new Date()), dt = K.parseYmd(d), diff = K.dayDiff(today, d);
+  const name = `${DAYS[dt.getDay()].toUpperCase()} ${dt.getDate()}${dt.getFullYear() !== new Date().getFullYear() || diff > 6 || diff < 0 ? ' ' + MONTHS[dt.getMonth()].toUpperCase() : ''}`;
+  return diff === 0 ? `ДНЕС · ${name}` : diff === 1 ? `УТРЕ · ${name}` : name;
+}
+function evRow(e) {
+  const sub = [WHO[e.person], e.repeat && e.repeat !== 'none' ? `↻ ${REPEAT_EV_SHORT[e.repeat]}` : '', e.remind_min != null ? `🔔 ${remindLabel(e.remind_min)}` : '']
+    .filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join('');
+  if (e.all_day) {
+    return `<button class="allday" data-act="eedit" data-id="${esc(e.id)}"><i class="adot" style="background:${PCOLOR[e.person]}"></i><b>${esc(e.title)}</b><small>${sub}</small></button>`;
+  }
+  return `<button class="ev" data-act="eedit" data-id="${esc(e.id)}"><span class="tm">${esc(e.start_time || '')}${e.end_time ? `<small>до ${esc(e.end_time)}</small>` : ''}</span>
+    <span class="bar2" style="background:${PCOLOR[e.person]}"></span><span class="bd"><span class="t">${esc(e.title)}</span><span class="s">${sub}</span></span></button>`;
+}
+function taskEvRow(t) {
+  return `<div class="ev tke"><span class="tm">${esc(t.due_time || '')}</span>
+    <button class="box ${t.done ? 'ck' : ''}" data-act="tcheck" data-id="${esc(t.id)}" aria-label="${t.done ? 'Върни' : 'Свършено'}: ${esc(t.title)}"></button>
+    <button class="bd" data-act="tedit" data-id="${esc(t.id)}"><span class="t ${t.done ? 'strike' : ''}">${titleHtml(t.title)}</span><span class="s"><span class="tkb">ЗАДАЧА</span><span>${esc(WHO[t.assignee] || '')}</span></span></button></div>`;
+}
+function dayCard(d, showEmpty) {
+  const { holiday, evs, tasks } = dayItems(d);
+  if (!holiday && !evs.length && !tasks.length && !showEmpty) return '';
+  const all = evs.filter((e) => e.all_day).map(evRow);
+  const timed = evs.filter((e) => !e.all_day).map((e) => ({ k: e.start_time || '99', h: evRow(e) }))
+    .concat(tasks.map((t) => ({ k: t.due_time || '98', h: taskEvRow(t) }))).sort((a, b) => a.k.localeCompare(b.k)).map((x) => x.h);
+  const body = (holiday ? [`<div class="allday hol"><b>${esc(holiday)}</b><small><span>официален празник</span></small></div>`] : []).concat(all)
+    .concat(timed.map((h, i) => (i ? '<div class="sep"></div>' : '') + h));
+  return `<div class="lbl" id="d-${d}">${dayTitle(d)}</div><section class="card cal-day">${body.length ? body.join('') : '<p class="nothing">Нищо планирано</p>'}</section>`;
+}
+function calView() {
+  const today = ymd(new Date());
+  const filters = [['all', 'Всички'], [cfg.me, 'Моите'], ...['a', 'g', 'k'].filter((p) => p !== cfg.me).map((p) => [p, WHO[p]])];
+  const seg = `<nav class="seg">${filters.map(([k, l]) => `<button class="${calFilter === k ? 'on' : ''}" data-act="cfilter" data-id="${k}">${k !== 'all' ? `<i class="dotp" style="background:${PCOLOR[k]}"></i>` : ''}${esc(l)}</button>`).join('')}</nav>`;
+  const icon = calMode === 'list'
+    ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3.5" y="4.5" width="17" height="16" rx="3"/><path d="M3.5 9.5h17M8 2.5v4M16 2.5v4"/></svg>'
+    : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>';
+  const hdr = `<div class="hdr"><button class="round-btn" data-act="go" data-to="home" aria-label="Назад">${ICON.back}</button><span class="sp"></span>
+    <button class="round-btn" data-act="cmode" aria-label="${calMode === 'list' ? 'Месец' : 'Списък'}">${icon}</button>${avatars('sm')}</div>`;
+  const fab = `<button class="fab cal" data-act="new-event" aria-label="Ново събитие">${ICON.plus}</button>`;
+  if (calMode === 'month') {
+    const [y, m] = calMonth.split('-').map(Number);
+    const first = `${calMonth}-01`, start = weekStart(first);
+    let cells = ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'нд'].map((d) => `<span class="h">${d}</span>`).join('');
+    for (let i = 0; i < 42; i++) {
+      const d = addDays(start, i);
+      if (i >= 35 && d.slice(0, 7) !== calMonth) break;
+      const wd = K.parseYmd(d).getDay();
+      const cls = ['d', d.slice(0, 7) !== calMonth ? 'o' : '', d === today ? 'today' : '', d === calSel ? 'sel' : '', (wd === 0 || wd === 6 || K.holidayOn(d)) ? 'we' : ''].join(' ');
+      cells += `<button class="${cls}" data-act="cday" data-d="${d}"><b>${+d.slice(8)}</b>${dayDots(d)}</button>`;
+    }
+    const hols = Object.entries(K.holidays(y)).filter(([d]) => d.startsWith(calMonth)).length;
+    return `${hdr}
+    <div class="title cal-t"><div><h1>${MONTHS[m - 1][0].toUpperCase() + MONTHS[m - 1].slice(1)}</h1><small>${y}${hols ? ` · ${plural(hols, 'празник', 'празнични дни')}` : ''}</small></div>
+      <span class="nav2"><button class="round-btn" data-act="cmonth" data-n="-1" aria-label="Предишен месец">‹</button><button class="round-btn" data-act="cmonth" data-n="1" aria-label="Следващ месец">›</button></span></div>
+    ${seg}<section class="card"><div class="mon">${cells}</div></section>${dayCard(calSel, true)}${fab}`;
+  }
+  const ws = weekStart(calSel);
+  const strip = Array.from({ length: 7 }, (_, i) => addDays(ws, i)).map((d) =>
+    `<button class="wd ${d === today ? 'today' : ''} ${d === calSel && d !== today ? 'sel' : ''}" data-act="cday" data-d="${d}"><small>${DSHORT[K.parseYmd(d).getDay()]}</small><b>${+d.slice(8)}</b>${dayDots(d)}</button>`).join('');
+  let list = dayCard(calSel, true);
+  for (let i = 1, shown = 0; i <= 45 && shown < 8; i++) { const c = dayCard(addDays(calSel, i), false); if (c) { list += c; shown++; } }
+  const nToday = dayItems(today).evs.length;
+  const sd = K.parseYmd(calSel);
+  return `${hdr}
+  <div class="title"><h1>Календар</h1><small>${MONTHS[sd.getMonth()][0].toUpperCase() + MONTHS[sd.getMonth()].slice(1)} ${sd.getFullYear()}${nToday ? ` · ${plural(nToday, 'събитие', 'събития')} днес` : ''}</small></div>
+  ${seg}<section class="card"><div class="wk"><button class="wnav" data-act="cweek" data-n="-7" aria-label="Предишна седмица">‹</button>${strip}<button class="wnav" data-act="cweek" data-n="7" aria-label="Следваща седмица">›</button></div></section>
+  ${list}${fab}`;
+}
+function calTileLine() {
+  const now = new Date(), today = ymd(now), t = hhmm(now);
+  const evs = dayItems(today, cfg.me).evs, hol = K.holidayOn(today);
+  const next = evs.find((e) => !e.all_day && (e.end_time || e.start_time || '') >= t);
+  if (next) return `<b>${esc(next.start_time)} ${esc(next.title)}</b>${evs.length > 1 ? ` · още ${evs.length - 1}` : ''}`;
+  if (evs.length) return `<b>${esc(evs[0].title)}</b>`;
+  if (hol) return esc(hol);
+  const tm = dayItems(addDays(today, 1), cfg.me).evs;
+  return tm.length ? `Утре: <b>${esc(tm[0].start_time ? tm[0].start_time + ' ' : '')}${esc(tm[0].title)}</b>` : 'Нищо днес';
+}
+function eventSheet(orig, day) {
+  const today = ymd(new Date()), tomorrow = addDays(today, 1);
+  const e = orig ? { ...orig } : { id: uid(), title: '', person: cfg.me, date: day || today, all_day: false, start_time: null, end_time: null,
+    remind_min: 60, repeat: 'none', created_by: cfg.me, created_at: nowIso() };
+  const manual = new Set(orig ? ['person', 'date', 'start', 'end', 'repeat', 'all'] : []);
+  let raw = orig ? orig.title : '', parsed = null;
+  const dateKind = () => (e.date === today ? 'today' : e.date === tomorrow ? 'tomorrow' : 'date');
+  const dLabel = (d) => { const x = K.parseYmd(d); return `${DSHORT[x.getDay()]}, ${x.getDate()} ${MSHORT[x.getMonth()]}`; };
+  const chipsP = () => {
+    if (!parsed) return '';
+    const c = [parsed.date && dLabel(parsed.date), parsed.start && (parsed.start + (parsed.end ? '–' + parsed.end : '')), parsed.person && WHO[parsed.person],
+      parsed.repeat && REPEAT_EV_SHORT[parsed.repeat], parsed.allDay && 'цял ден'].filter(Boolean);
+    return c.length ? `<div class="parsed">${c.map((x) => `<span>${esc(x)}</span>`).join('')}</div>` : '';
+  };
+  const draw = () => `
+    <div class="sh-h"><b>${orig ? 'Събитие' : 'Ново събитие'}</b></div>
+    <input class="tin ev-in" id="et" value="${esc(raw)}" placeholder="Напр. Зъболекар @Галя петък 15:30" maxlength="140" autocomplete="off">
+    <div id="eparsed">${chipsP()}</div>
+    <div class="grp">За кого</div>
+    <div class="whos">${['a', 'g', 'k', 'all'].map((p) => `<button class="wc2 ${e.person === p ? 'on' : ''}" data-who="${p}">${p === 'all' ? '<i class="allc">✶</i>' : avatar(p, 'sm2')}${WHO[p]}</button>`).join('')}</div>
+    <div class="grp">Кога</div>
+    <div class="chs red">${[['today', 'Днес'], ['tomorrow', 'Утре']].map(([k, l]) => `<button class="${dateKind() === k ? 'on' : ''}" data-day="${k}">${l}</button>`).join('')}
+      ${dateKind() === 'date' ? `<button class="on" data-day="date">${esc(dLabel(e.date))}</button>` : '<button data-day="date">Дата…</button>'}</div>
+    ${dateKind() === 'date' ? `<input type="date" class="din" id="ed" value="${esc(e.date)}">` : ''}
+    ${e.all_day ? '' : `<div class="row2 times"><span class="lbl2">От</span><input type="time" class="tm2" id="es" value="${esc(e.start_time || '')}">
+      <span class="lbl2">до</span><input type="time" class="tm2" id="ee" value="${esc(e.end_time || '')}"></div>`}
+    <div class="row2"><span class="lbl2">Цял ден</span><button class="sw red ${e.all_day ? 'on' : ''}" data-allday aria-label="Цял ден" style="margin-left:auto"><i></i></button></div>
+    <div class="grp">Напомни</div>
+    <div class="chs red">${REMIND.map(([v, l]) => `<button class="${e.remind_min === v ? 'on' : ''}" data-rem="${v}">${l}</button>`).join('')}</div>
+    <div class="grp">Повтаряне</div>
+    <div class="chs red">${Object.entries(REPEAT_EV).map(([k, l]) => `<button class="${e.repeat === k ? 'on' : ''}" data-rep="${k}">${l}</button>`).join('')}</div>
+    ${orig ? `<p class="note">Добавено от ${esc(WHO[e.created_by] || '—')} · ${esc(ago(e.created_at))}</p>` : ''}
+    <div class="row">${orig ? '<button class="pill danger" data-del>Изтрий</button>' : ''}<button class="pill" data-save style="flex:2">${orig ? 'Запази' : 'Добави в календара'}</button></div>`;
+  openSheet(`<div class="esheet">${draw()}</div>`, (sh) => {
+    const box = $('.esheet', sh);
+    const redraw = (focus) => {
+      const pos = $('#et', box).selectionStart; box.innerHTML = draw();
+      if (focus) { const i = $('#et', box); i.focus(); i.setSelectionRange(pos, pos); }
+    };
+    if (!orig) setTimeout(() => $('#et', box).focus(), 50);
+    const apply = () => {
+      parsed = K.parseEvent(raw, new Date());
+      if (parsed.person && !manual.has('person')) e.person = parsed.person;
+      if (parsed.date && !manual.has('date')) e.date = parsed.date;
+      if (parsed.start && !manual.has('start')) { e.start_time = parsed.start; if (!manual.has('all')) e.all_day = false; }
+      if (parsed.end && !manual.has('end')) e.end_time = parsed.end;
+      if (parsed.repeat && !manual.has('repeat')) e.repeat = parsed.repeat;
+      if (parsed.allDay && !manual.has('all') && !e.start_time) e.all_day = true;
+    };
+    box.addEventListener('input', (ev) => {
+      const id = ev.target.id;
+      if (id === 'et') { raw = ev.target.value; const before = JSON.stringify(e); apply(); if (JSON.stringify(e) !== before) redraw(true); else $('#eparsed', box).innerHTML = chipsP(); }
+      if (id === 'ed' && ev.target.value) { e.date = ev.target.value; manual.add('date'); }
+      if (id === 'es') { e.start_time = ev.target.value || null; manual.add('start'); }
+      if (id === 'ee') { e.end_time = ev.target.value || null; manual.add('end'); }
+    });
+    box.addEventListener('click', (ev) => {
+      const w = ev.target.closest('[data-who]'); if (w) { e.person = w.dataset.who; manual.add('person'); redraw(); }
+      const d = ev.target.closest('[data-day]');
+      if (d) { const k = d.dataset.day; e.date = k === 'today' ? today : k === 'tomorrow' ? tomorrow : (dateKind() === 'date' ? e.date : addDays(today, 2)); manual.add('date'); redraw(); }
+      if (ev.target.closest('[data-allday]')) { e.all_day = !e.all_day; manual.add('all'); redraw(); }
+      const r = ev.target.closest('[data-rem]'); if (r) { e.remind_min = r.dataset.rem === 'null' ? null : +r.dataset.rem; redraw(); }
+      const rp = ev.target.closest('[data-rep]'); if (rp) { e.repeat = rp.dataset.rep; manual.add('repeat'); redraw(); }
+      if (ev.target.closest('[data-del]')) {
+        const copy = { ...orig }; deleteLocal('events', orig.id); closeSheet();
+        toast('Събитието е изтрито', 'Върни', () => upsertLocal('events', copy));
+      }
+      if (ev.target.closest('[data-save]')) {
+        raw = $('#et', box).value; apply();
+        let title = orig && raw === orig.title ? raw : (parsed.title || raw.trim());
+        title = title.replace(/\s+/g, ' ').trim();
+        if (!title) { $('#et', box).focus(); return; }
+        e.title = title;
+        if (e.all_day) { e.start_time = null; e.end_time = null; }
+        if (e.end_time && e.start_time && e.end_time <= e.start_time) e.end_time = null;
+        upsertLocal('events', e); closeSheet();
+        calSel = e.date; calMonth = e.date.slice(0, 7);
+        if (!orig || orig.person !== e.person) notifyAssigned(e, 'events');
+        render();
+      }
+    });
+    box.addEventListener('keydown', (ev) => { if (ev.target.id === 'et' && ev.key === 'Enter') { ev.preventDefault(); $('[data-save]', box).click(); } });
+  });
+}
+
 // ================= rendering =================
 const app = () => $('#app');
 function avatar(p, extra = '') { const P = PEOPLE[p]; return P ? `<span class="av ${P.cls} ${extra}">${esc(P.name[0])}</span>` : ''; }
@@ -331,9 +526,9 @@ function homeView() {
       ${open.length ? `<span class="big">${open.length}</span>` : ''}
       <h3>Пазаруване</h3><p>${shopLine}</p>
     </button>
-    <button class="tile glass soon" data-act="soon" data-what="Календарът">
-      <span class="ico cal-ico"><b>${esc(DAYS[tomorrow.getDay()].slice(0, 3).toUpperCase())}</b><span>${tomorrow.getDate()}</span></span>
-      <h3>Календар</h3><p>Скоро</p>
+    <button class="tile glass" data-act="go" data-to="cal" id="tile-cal">
+      <span class="ico cal-ico"><b>${esc(DSHORT[now.getDay()].toUpperCase())}</b><span>${now.getDate()}</span></span>
+      <h3>Календар</h3><p>${calTileLine()}</p>
     </button>
     <button class="tile glass soon" data-act="soon" data-what="Бележките">
       <span class="ico" style="background:var(--notes);--sh:rgba(40,50,70,.35)">${ICON.lock}</span>
@@ -508,10 +703,10 @@ function taskSheet(orig) {
 
 function render() {
   if (!cfg.me) { app().innerHTML = ''; if (!$('.sheet')) whoSheet(true); return; }
-  $('#wall').dataset.v = route === 'shop' ? 'shop' : route === 'tasks' ? 'tasks' : 'home';
+  $('#wall').dataset.v = ['shop', 'tasks', 'cal'].includes(route) ? route : 'home';
   const keepFocus = document.activeElement && document.activeElement.id === 'add-input';
   const draft = $('#add-input') ? $('#add-input').value : '';
-  app().innerHTML = route === 'shop' ? shopView() : route === 'tasks' ? tasksView() : homeView();
+  app().innerHTML = route === 'shop' ? shopView() : route === 'tasks' ? tasksView() : route === 'cal' ? calView() : homeView();
   if (route === 'shop') { const inp = $('#add-input'); inp.value = draft; if (keepFocus) inp.focus(); }
 }
 
@@ -670,6 +865,7 @@ async function connect(sync, migrate) {
   if (!window.supabase) { toast('Няма връзка с интернет'); return false; }
   const prevItems = migrate ? data.items.slice() : [];
   const prevTasks = migrate ? data.tasks.slice() : [];
+  const prevEvents = migrate ? data.events.slice() : [];
   cfg.sync = sync; saveCfg();
   backend = SupaBackend;
   try {
@@ -678,6 +874,7 @@ async function connect(sync, migrate) {
     if (syncState === 'error') throw new Error('sync');
     for (const it of prevItems) if (!data.items.some((x) => x.id === it.id)) upsertLocal('items', it);
     for (const t of prevTasks) if (!data.tasks.some((x) => x.id === t.id)) upsertLocal('tasks', t);
+    for (const e of prevEvents) if (!data.events.some((x) => x.id === e.id)) upsertLocal('events', e);
     closeSheet(); toast('Свързано ✓'); return true;
   } catch (e) {
     console.warn(e); cfg.sync = null; saveCfg(); backend = LocalBackend; syncState = 'local';
@@ -748,11 +945,12 @@ async function resyncPush() {
   if (pushState() !== 'on') return;
   try { const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); sub && await saveSub(sub); } catch (e) { console.warn(e); }
 }
-function notifyAssigned(t) {
-  if (!cfg.sync || !t.assignee || t.assignee === cfg.me) return;
+function notifyAssigned(t, table = 'tasks') {
+  const who = table === 'events' ? t.person : t.assignee;
+  if (!cfg.sync || !who || who === cfg.me) return;
   // wait until the row is saved, then ask the server to notify
   setTimeout(() => fetch(fnUrl(), { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'assigned', family: cfg.sync.family, id: t.id, by: cfg.me }) }).catch(() => {}), 1500);
+    body: JSON.stringify({ action: 'assigned', table, family: cfg.sync.family, id: t.id, by: cfg.me }) }).catch(() => {}), 1500);
 }
 function pushHelp() {
   openSheet(`<div class="sh-h"><b>Известия на iPhone</b></div>
@@ -789,6 +987,14 @@ document.addEventListener('click', (e) => {
   else if (act === 'tcheck') toggleTask(el.dataset.id);
   else if (act === 'tedit') { const t = data.tasks.find((x) => x.id === el.dataset.id); t && taskSheet(t); }
   else if (act === 'new-task') taskSheet(null);
+  else if (act === 'cfilter') { calFilter = el.dataset.id; render(); }
+  else if (act === 'cmode') { calMode = calMode === 'list' ? 'month' : 'list'; calMonth = calSel.slice(0, 7); render(); }
+  else if (act === 'cday') { calSel = el.dataset.d; if (calSel.slice(0, 7) !== calMonth) calMonth = calSel.slice(0, 7); render(); }
+  else if (act === 'cweek') { calSel = addDays(calSel, +el.dataset.n); calMonth = calSel.slice(0, 7); render(); }
+  else if (act === 'cmonth') { const [y, m] = calMonth.split('-').map(Number); const d = new Date(y, m - 1 + +el.dataset.n, 1); calMonth = ymd(d).slice(0, 7);
+    calSel = calMonth === ymd(new Date()).slice(0, 7) ? ymd(new Date()) : `${calMonth}-01`; render(); }
+  else if (act === 'new-event') eventSheet(null, calSel);
+  else if (act === 'eedit') { const ev = data.events.find((x) => x.id === el.dataset.id); ev && eventSheet(ev); }
   else if (act === 'push-on') enablePush();
   else if (act === 'push-off') disablePush();
   else if (act === 'push-hide') { cfg.pushHide = true; saveCfg(); render(); }
@@ -830,6 +1036,6 @@ async function start() {
   housekeeping();
 }
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {});
-window.__vk = { pushState, b64ToBytes, parseEntry, detectAssignee, taskState, dueLabel, nextDue, addMonth, get data() { return data; }, cfg }; // for tests
+window.__vk = { pushState, dayItems, get calSel() { return calSel; }, b64ToBytes, parseEntry, detectAssignee, taskState, dueLabel, nextDue, addMonth, get data() { return data; }, cfg }; // for tests
 start();
 })();
