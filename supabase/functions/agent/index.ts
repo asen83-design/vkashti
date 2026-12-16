@@ -149,7 +149,8 @@ const TOOLS: Tool[] = [
   { name: "add_shopping_item", write: true, description: "Добавя нещо в пазарния списък. store: име или id на магазин (виж list_stores); без него отива в първия магазин.",
     inputSchema: obj({ name: { type: "string" }, qty: { type: "string" }, store: { type: "string" } }, ["name"]), run: async (a, x) => {
       let name = String(x.name || "").trim().slice(0, 80) || fail("name е задължително"); name = name[0].toLocaleUpperCase("bg") + name.slice(1);
-      const st = await stores(a.family); const s = (x.store && findStore(st, x.store)) || st[0] || fail("няма магазини — отвори приложението веднъж");
+      const st = await stores(a.family);
+      const s = x.store ? findStore(st, x.store) || fail(`няма магазин „${x.store}“. Има: ${st.map((z) => z.name).join(", ")}`) : st[0] || fail("няма магазини — отвори приложението веднъж");
       const it = { id: crypto.randomUUID(), family: a.family, name, qty: String(x.qty || "").slice(0, 20), note: "", store_id: s.id, added_by: a.name,
         created_at: nowIso(), done: false, updated_at: nowIso() };
       const r = await db.from("items").insert(it); if (r.error) fail(r.error.message);
@@ -160,9 +161,13 @@ const TOOLS: Tool[] = [
       if (!r.data?.length) fail("няма такова нещо в списъка"); await changed(a.family); return r.data[0];
     } },
 ];
+const TR: Record<string, string> = { а: "a", б: "b", в: "v", г: "g", д: "d", е: "e", ж: "zh", з: "z", и: "i", й: "y", к: "k", л: "l", м: "m", н: "n", о: "o", п: "p",
+  р: "r", с: "s", т: "t", у: "u", ф: "f", х: "h", ц: "c", ч: "ch", ш: "sh", щ: "sht", ъ: "a", ь: "", ю: "yu", я: "ya" };
+const norm = (s: string) => String(s).toLowerCase().trim().replace(/[а-я]/g, (c) => TR[c] ?? c).replace(/[^a-z0-9]/g, "").replace(/ll/g, "l").replace(/c/g, "k");
 function findStore(st: any[], q: string) {
-  const s = String(q).toLowerCase().trim();
-  return st.find((x) => x.id === s) || st.find((x) => x.name.toLowerCase() === s) || st.find((x) => x.name.toLowerCase().includes(s));
+  const s = norm(q); if (!s) return undefined;
+  return st.find((x) => x.id === String(q).trim()) || st.find((x) => norm(x.name) === s || norm(x.id) === s)
+    || st.find((x) => norm(x.name).includes(s) || s.includes(norm(x.name)));
 }
 
 // ---------- MCP (JSON-RPC 2.0) ----------
