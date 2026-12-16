@@ -1,5 +1,5 @@
 /* Вкъщи service worker: the app works offline; data syncs when the connection returns. */
-const V = 'vk-v10';
+const V = 'vk-v11';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'cal-core.js', 'fonts.css', 'manifest.json', 'vendor/supabase.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
   ...['lidl.bg','kaufland.bg','billa.bg','tmarket.bg','fantastico.bg','metro.bg','dm-drogeriemarkt.bg','lillydrogerie.bg','subra.bg','praktiker.bg','mr-bricolage.bg','jysk.bg','technopolis.bg'].map((d) => 'logos/' + d + '.png')];
@@ -13,7 +13,7 @@ self.addEventListener('fetch', (e) => {
   const cacheFirst = u.pathname.includes('/fonts/') || u.hostname === 'www.google.com';
   e.respondWith(cacheFirst
     ? caches.match(e.request).then((r) => r || fetch(e.request).then((res) => { const c = res.clone(); caches.open(V).then((ca) => ca.put(e.request, c)); return res; }))
-    : fetch(e.request).then((res) => { if (res.ok && u.origin === location.origin) { const c = res.clone(); caches.open(V).then((ca) => ca.put(e.request, c)); } return res; })
+    : fetch(e.request, { cache: 'no-cache' }).then((res) => { if (res.ok && u.origin === location.origin) { const c = res.clone(); caches.open(V).then((ca) => ca.put(e.request, c)); } return res; })
       .catch(() => caches.match(e.request).then((r) => r || caches.match('index.html'))));
 });
 
