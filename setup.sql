@@ -145,3 +145,24 @@ create policy family_events on public.events for all
 grant select, insert, update, delete on public.events to anon;
 grant select, insert, update, delete on public.events to service_role;
 select 'ok' as done;
+-- ===== Агенти (v5) =====
+create table if not exists public.agent_keys (
+  id text primary key default gen_random_uuid()::text,
+  family text not null,
+  name text not null,
+  scope text not null check (scope in ('read', 'write')),
+  key_hash text not null unique,
+  key_hint text,
+  created_by text,
+  created_at timestamptz default now(),
+  last_used timestamptz,
+  revoked boolean default false
+);
+alter table public.agent_keys enable row level security;
+drop policy if exists family_agent_keys on public.agent_keys;
+create policy family_agent_keys on public.agent_keys for all
+  using (length(family) >= 20 and family = public.req_family())
+  with check (length(family) >= 20 and family = public.req_family());
+grant select, insert, update, delete on public.agent_keys to anon;
+grant select, insert, update, delete on public.agent_keys, public.items, public.stores to service_role;
+select 'ok' as done;

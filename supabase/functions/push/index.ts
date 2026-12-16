@@ -149,12 +149,12 @@ Deno.serve(async (req) => {
         if (!e || e.person === by) return json({ sent: 0 });
         const [, m, d] = String(e.date).split("-").map(Number);
         const when = `${d}.${String(m).padStart(2, "0")}` + (e.all_day || !e.start_time ? "" : ` ${String(e.start_time).slice(0, 5)}`);
-        return json({ sent: await sendTo(family, e.person || "all", { title: `Ново събитие от ${NAMES[by] || "семейството"}`, body: `${e.title} · ${when}`, tag: id, url: "./#cal" }, by) });
+        return json({ sent: await sendTo(family, e.person || "all", { title: `Ново събитие от ${NAMES[by] || by.slice(0, 30) || "семейството"}`, body: `${e.title} · ${when}`, tag: id, url: "./#cal" }, by) });
       }
       const { data: t } = await db.from("tasks").select("title, assignee, created_by").eq("family", family).eq("id", id).maybeSingle();
       if (!t || t.assignee === by) return json({ sent: 0 });
       return json({ sent: await sendTo(family, t.assignee || "all", {
-        title: `Нова задача от ${NAMES[by] || "семейството"}`, body: t.title, tag: id, url: "./#tasks",
+        title: `Нова задача от ${NAMES[by] || by.slice(0, 30) || "семейството"}`, body: t.title, tag: id, url: "./#tasks",
       }, by) });
     }
     return json({ error: "action" }, 400);
