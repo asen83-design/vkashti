@@ -60,12 +60,24 @@ function plural(n, one, many) { return `${n} ${n === 1 ? one : many}`; }
 
 /** "мляко 2 л" → {name:"мляко", qty:"2 л"}; "3 хляба" → {name:"хляба", qty:"3"} */
 const UNIT = '(?:бр\\.?|броя|кг|гр?|г\\.|л|мл|пакета?|пак\\.?|кутии|кутия|опаковк[аи]|бутилк[аи]|x|х)';
+// Count form after a number ("3 хляба") → dictionary form ("хляб"). Only common masculine products, so "2 яйца" stays.
+const COUNT_FORM = ['хляб', 'домат', 'лимон', 'портокал', 'банан', 'ананас', 'пъпеш', 'грейпфрут', 'мандарин', 'плик', 'пакет', 'буркан',
+  'шоколад', 'сок', 'йогурт', 'кроасан', 'кренвирш', 'хамбургер', 'сладолед', 'кекс', 'бонбон', 'чипс', 'сапун', 'шампоан', 'балсам',
+  'дезодорант', 'крем', 'гел', 'лук', 'чесън', 'картоф', 'морков', 'краставичен', 'патладжан', 'пипер', 'кашкавал', 'хайвер', 'пастет',
+  'кетчуп', 'майонез', 'бургер', 'батон', 'диск', 'филтър', 'кабел'];
+function singular(name, qty) {
+  if (!/^\d+$/.test(String(qty).trim()) || +qty < 2) return name;
+  const m = name.match(/^([^\s]+?)(а|я)(\b.*)?$/i);
+  if (!m) return name;
+  const stem = m[1].toLowerCase();
+  return COUNT_FORM.includes(stem) || COUNT_FORM.includes(stem.replace(/ь$/, 'й')) ? m[1] + (m[3] || '') : name;
+}
 function parseEntry(text) {
   const t = String(text).trim().replace(/\s+/g, ' ');
   let m = t.match(new RegExp(`^(.+?)[\\s,]+(\\d+(?:[.,]\\d+)?\\s*${UNIT}?|[xх]\\s?\\d+)$`, 'i'));
-  if (m && m[1].trim()) return { name: m[1].trim(), qty: m[2].replace(/^[xх]\s?/i, '').trim() };
+  if (m && m[1].trim()) { const qty = m[2].replace(/^[xх]\s?/i, '').trim(); return { name: singular(m[1].trim(), qty), qty }; }
   m = t.match(new RegExp(`^(\\d+(?:[.,]\\d+)?\\s*${UNIT}?)\\s+(.+)$`, 'i'));
-  if (m) return { name: m[2].trim(), qty: m[1].trim() };
+  if (m) return { name: singular(m[2].trim(), m[1].trim()), qty: m[1].trim() };
   return { name: t, qty: '' };
 }
 
@@ -623,6 +635,7 @@ document.addEventListener('error', (e) => { if (e.target.tagName === 'IMG') fixL
 const ICON = {
   tasks: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7l2.2 2.2L10 5.5M13 7.5h7M4 15l2.2 2.2L10 13.5M13 15.5h7"/></svg>',
   shop: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8h14l-1.3 10.2a2 2 0 0 1-2 1.8H8.3a2 2 0 0 1-2-1.8z"/><path d="M9 8V6.5a3 3 0 0 1 6 0V8"/></svg>',
+  gear: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   note: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h10l4 4v12H5z"/><path d="M15 4v4h4M8.5 12.5h7M8.5 16h5"/></svg>',
   lock: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round"><rect x="5" y="10.5" width="14" height="10" rx="2.6"/><path d="M8.3 10.5V8a3.7 3.7 0 0 1 7.4 0v2.5"/></svg>',
   back: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#121417" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
@@ -648,7 +661,7 @@ function homeView() {
   return `
   <div class="top">
     <div class="hello"><small>${esc(longDate(now))}</small><h1>${greeting(now)},<br>${esc(PEOPLE[cfg.me]?.name || '')}</h1></div>
-    ${avatars()}
+    <div class="me-box">${avatars()}<button class="prof-chip" data-act="me">${ICON.gear} Профил</button></div>
   </div>
   <div class="grid">
     <button class="tile glass" data-act="go" data-to="tasks" id="tile-tasks">
@@ -1374,6 +1387,6 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW && !reloaded && !$('.sheet')) { reloaded = true; location.reload(); } });
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((r) => r.update()).catch(() => {});
 }
-window.__vk = { pushState, lastAgentAction, nextItem, calTileLine, toggleNoteLine, dayItems, get calSel() { return calSel; }, b64ToBytes, parseEntry, detectAssignee, taskState, dueLabel, nextDue, addMonth, get data() { return data; }, cfg }; // for tests
+window.__vk = { pushState, singular, lastAgentAction, nextItem, calTileLine, toggleNoteLine, dayItems, get calSel() { return calSel; }, b64ToBytes, parseEntry, detectAssignee, taskState, dueLabel, nextDue, addMonth, get data() { return data; }, cfg }; // for tests
 start();
 })();

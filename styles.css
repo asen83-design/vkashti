@@ -54,7 +54,7 @@ input,select{font:inherit;color:inherit}
 .ico{width:46px;height:46px;border-radius:15px;display:grid;place-items:center;position:relative;overflow:hidden;box-shadow:0 6px 14px var(--sh),inset 0 1.5px 0 rgba(255,255,255,.45)}
 .ico::before{content:"";position:absolute;inset:0 0 50% 0;background:linear-gradient(rgba(255,255,255,.28),rgba(255,255,255,0))}
 .ico svg{position:relative}
-.tile h3{font:600 15px var(--head);margin-top:auto}
+.tile h3{font:600 15px var(--head);margin-top:16px}
 .tile .big{font:600 28px/1 var(--head);position:absolute;right:16px;top:18px}
 .tile p{font:500 13px/1.3 var(--text);color:var(--ink2);margin-top:4px}
 .tile p b{font-weight:600;color:var(--ink)}
@@ -331,3 +331,8 @@ button.tile.wide{width:100%;font:inherit;color:inherit}
 .mon .d.hol b{background:rgba(255,77,79,.14)}
 .mon .d.today.hol b{background:var(--ink)}
 .ncard .nck i{width:20px;height:20px;margin:0 0 0 -2px;cursor:pointer}
+/* полиране: профил, плочки */
+.me-box{display:flex;flex-direction:column;align-items:flex-end;gap:8px;flex:none}
+.prof-chip{display:inline-flex;align-items:center;gap:5px;font:600 12.5px var(--text);color:var(--ink2);padding:6px 11px;border-radius:100px;background:var(--glass2);border:1px solid var(--edge);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px)}
+.grid{align-items:stretch}
+.tile .ico{flex:none}
