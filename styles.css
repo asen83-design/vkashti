@@ -168,7 +168,8 @@ input,select{font:inherit;color:inherit}
 .tag{font:600 12px var(--text);padding:4px 9px;border-radius:8px;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
 .tag.late{background:rgba(255,77,79,.12);color:#c62828}
 .tag.when{background:rgba(18,20,23,.06);color:var(--ink2)}
-.tag.who{color:#fff}
+.tag.who{color:#fff;margin:0;gap:5px;justify-content:flex-start}
+.meta{align-items:flex-start}
 .tag.c-all{background:linear-gradient(135deg,var(--asen),var(--galya) 55%,var(--krisia))}
 .mention{font-weight:600;padding:0 4px;border-radius:6px}
 .m-a{background:rgba(47,123,246,.14);color:#1f5fcf}

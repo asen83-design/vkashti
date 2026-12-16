@@ -1,5 +1,5 @@
 /* Вкъщи service worker: the app works offline; data syncs when the connection returns. */
-const V = 'vk-v4';
+const V = 'vk-v5';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'fonts.css', 'manifest.json', 'vendor/supabase.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
   ...['lidl.bg','kaufland.bg','billa.bg','tmarket.bg','fantastico.bg','metro.bg','dm-drogeriemarkt.bg','lillydrogerie.bg','subra.bg','praktiker.bg','mr-bricolage.bg','jysk.bg','technopolis.bg'].map((d) => 'logos/' + d + '.png')];
