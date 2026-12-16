@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="author" content="Asen Dimitrov">
+<meta name="theme-color" content="#EEF1F5">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Вкъщи">
+<title>Вкъщи</title>
+<meta name="claude:search" content="Семейно приложение с общ списък за пазаруване, групиран по магазини, със стъклени плочки на началния екран. Всеки член на семейството има свой цвят и вижда какво са добавили другите. Прилича на споделен списък за покупки като Bring или Cozi.">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="wall" id="wall"><i></i><i></i><i></i><i></i></div>
+<main id="app"></main>
+<div id="sheet-root"></div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="vendor/supabase.js" defer></script>
+<script src="app.js" defer></script>
+</body>
+</html>

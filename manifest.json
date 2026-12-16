@@ -1,0 +1,16 @@
+{
+  "name": "Вкъщи — семейството",
+  "short_name": "Вкъщи",
+  "description": "Общ списък за пазаруване, задачи и календар за Асен, Галя и Крисия. Създадено от Asen Dimitrov.",
+  "lang": "bg",
+  "start_url": "./#home",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#EEF1F5",
+  "theme_color": "#EEF1F5",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
