@@ -118,3 +118,30 @@ $$);
 -- сървърната функция (service_role) има нужда от достъп
 grant usage on schema public to service_role;
 grant select, insert, update, delete on public.tasks, public.push_subs, public.push_config to service_role;
+-- ===== Календар (v4) =====
+create table if not exists public.events (
+  id text not null,
+  family text not null,
+  title text not null,
+  person text default 'all',
+  date date not null,
+  all_day boolean default false,
+  start_time time,
+  end_time time,
+  remind_min int,
+  repeat text default 'none',
+  created_by text,
+  created_at timestamptz default now(),
+  updated_at timestamptz default now(),
+  reminded_for text,
+  primary key (family, id)
+);
+create index if not exists events_family on public.events (family);
+alter table public.events enable row level security;
+drop policy if exists family_events on public.events;
+create policy family_events on public.events for all
+  using (length(family) >= 20 and family = public.req_family())
+  with check (length(family) >= 20 and family = public.req_family());
+grant select, insert, update, delete on public.events to anon;
+grant select, insert, update, delete on public.events to service_role;
+select 'ok' as done;

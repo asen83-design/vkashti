@@ -61,6 +61,56 @@ async function sendTo(family: string, who: string, payload: object, except?: str
   return n;
 }
 
+
+// ---- календар ----
+const lastDay = (y: number, m: number) => new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+const dnum = (s: string) => Date.parse(s + "T00:00:00Z") / 864e5;
+const addD = (s: string, n: number) => new Date((dnum(s) + n) * 864e5).toISOString().slice(0, 10);
+type Ev = { id: string; family: string; title: string; person: string; date: string; all_day: boolean; start_time: string | null; remind_min: number | null; repeat: string; reminded_for: string | null };
+export function occursOn(ev: { date: string; repeat?: string }, d: string) {
+  if (!ev.date || d < ev.date) return false;
+  const r = ev.repeat || "none";
+  if (r === "none") return d === ev.date;
+  if (r === "daily") return true;
+  if (r === "weekly") return (dnum(d) - dnum(ev.date)) % 7 === 0;
+  const [, sm, sd] = ev.date.split("-").map(Number), [y, m, dd] = d.split("-").map(Number);
+  if (r === "monthly") return dd === Math.min(sd, lastDay(y, m - 1));
+  if (r === "yearly") return m === sm && dd === Math.min(sd, lastDay(y, m - 1));
+  return false;
+}
+/** Кога да се напомни за събитие на дата d: "YYYY-MM-DD HH:MM" (местно време). */
+export function evRemindAt(e: { all_day: boolean; start_time: string | null; remind_min: number | null }, d: string) {
+  const m = e.remind_min ?? 0;
+  if (e.all_day || !e.start_time) {
+    const day = m >= 1440 ? addD(d, -1) : d;
+    return `${day} ${DEFAULT_TIME}`;
+  }
+  const [h, mi] = e.start_time.slice(0, 5).split(":").map(Number);
+  const t = Date.parse(`${d}T00:00:00Z`) + (h * 60 + mi - m) * 6e4;
+  return new Date(t).toISOString().slice(0, 16).replace("T", " ");
+}
+const mins = (s: string) => Date.parse(s.replace(" ", "T") + ":00Z") / 6e4;
+async function dueEvents(now: { date: string; time: string }) {
+  const tomorrow = addD(now.date, 1), cur = `${now.date} ${now.time}`;
+  const { data: evs, error } = await db.from("events").select("id, family, title, person, date, all_day, start_time, remind_min, repeat, reminded_for")
+    .not("remind_min", "is", null).lte("date", tomorrow);
+  if (error) throw error;
+  let sent = 0;
+  for (const e of (evs || []) as Ev[]) {
+    for (const d of [now.date, tomorrow]) {
+      if (!occursOn(e, d) || e.reminded_for === d) continue;
+      const at = evRemindAt(e, d);
+      if (at > cur || mins(cur) - mins(at) > 120) continue;
+      const { data: claimed } = await db.from("events").update({ reminded_for: d })
+        .eq("family", e.family).eq("id", e.id).or(`reminded_for.is.null,reminded_for.neq.${d}`).select("id");
+      if (!claimed?.length) continue;
+      const when = (d === now.date ? "днес" : "утре") + (e.all_day || !e.start_time ? "" : " " + e.start_time.slice(0, 5));
+      sent += await sendTo(e.family, e.person || "all", { title: "Напомняне", body: `${e.title} · ${when}`, tag: `${e.id}-${d}`, url: "./#cal" });
+    }
+  }
+  return { sent, checked: evs?.length || 0 };
+}
+
 async function due() {
   const now = sofiaNow();
   const { data: tasks, error } = await db.from("tasks").select("id, family, title, assignee, due_date, due_time, reminded_for")
@@ -80,7 +130,8 @@ async function due() {
       title: "Напомняне", body: t.title + (t.due_time ? ` · ${t.due_time.slice(0, 5)}` : ""), tag: t.id, url: "./#tasks",
     });
   }
-  return { sent, checked: tasks?.length || 0, now };
+  const ev = await dueEvents(now);
+  return { sent: sent + ev.sent, checked: tasks?.length || 0, events: ev, now };
 }
 
 Deno.serve(async (req) => {
@@ -93,6 +144,13 @@ Deno.serve(async (req) => {
       const family = String(b.family || ""), id = String(b.id || ""), by = String(b.by || "");
       if (family.length < 20) return json({ error: "family" }, 400);
       if (b.action === "test") return json({ sent: await sendTo(family, by, { title: "Вкъщи", body: "Известията работят ✓", tag: "test", url: "./#home" }) });
+      if (b.table === "events") {
+        const { data: e } = await db.from("events").select("title, person, date, start_time, all_day").eq("family", family).eq("id", id).maybeSingle();
+        if (!e || e.person === by) return json({ sent: 0 });
+        const [, m, d] = String(e.date).split("-").map(Number);
+        const when = `${d}.${String(m).padStart(2, "0")}` + (e.all_day || !e.start_time ? "" : ` ${String(e.start_time).slice(0, 5)}`);
+        return json({ sent: await sendTo(family, e.person || "all", { title: `Ново събитие от ${NAMES[by] || "семейството"}`, body: `${e.title} · ${when}`, tag: id, url: "./#cal" }, by) });
+      }
       const { data: t } = await db.from("tasks").select("title, assignee, created_by").eq("family", family).eq("id", id).maybeSingle();
       if (!t || t.assignee === by) return json({ sent: 0 });
       return json({ sent: await sendTo(family, t.assignee || "all", {
