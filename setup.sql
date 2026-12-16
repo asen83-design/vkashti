@@ -87,3 +87,30 @@ delete from public.tasks  where family like 'test%';
 alter table public.stores drop constraint if exists stores_pkey, add primary key (family, id);
 alter table public.items  drop constraint if exists items_pkey,  add primary key (family, id);
 alter table public.tasks  drop constraint if exists tasks_pkey,  add primary key (family, id);
+-- ===== Известия (v3) =====
+alter table public.tasks add column if not exists reminded_for text;
+create table if not exists public.push_subs (
+  endpoint text primary key,
+  family text not null,
+  person text not null,
+  sub jsonb not null,
+  created_at timestamptz default now()
+);
+alter table public.push_subs enable row level security;
+drop policy if exists family_push on public.push_subs;
+create policy family_push on public.push_subs for all
+  using (length(family) >= 20 and family = public.req_family())
+  with check (length(family) >= 20 and family = public.req_family());
+grant select, insert, update, delete on public.push_subs to anon;
+-- ключовете за известията: само за сървърната функция
+create table if not exists public.push_config (id int primary key, public_key text not null, private_key text not null);
+alter table public.push_config enable row level security;
+revoke all on public.push_config from anon, authenticated;
+-- проверка на задачите всяка минута
+create extension if not exists pg_cron;
+create extension if not exists pg_net;
+select cron.unschedule('vk-remind') where exists (select 1 from cron.job where jobname = 'vk-remind');
+select cron.schedule('vk-remind', '* * * * *', $$
+  select net.http_post(url := 'https://ohsqdqcqhzhuvsebdzof.supabase.co/functions/v1/push',
+    body := '{"action":"due"}'::jsonb, headers := '{"Content-Type":"application/json"}'::jsonb)
+$$);
