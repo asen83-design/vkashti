@@ -24,8 +24,9 @@
     const e = orthodoxEaster(y);
     const easter = [[addDays(e, -2), 'Разпети петък'], [addDays(e, -1), 'Велика събота'], [e, 'Великден'], [addDays(e, 1), 'Великден (втори ден)']];
     const xmas = [[`${y}-12-24`, 'Бъдни вечер'], [`${y}-12-25`, 'Коледа'], [`${y}-12-26`, 'Коледа']];
-    for (const [md, n] of fixed) h[`${y}-${md}`] = n;
-    for (const [d, n] of easter.concat(xmas)) h[d] = n;
+    const add = (d, n) => { h[d] = h[d] ? `${h[d]} · ${n}` : n; }; // two holidays can fall on one day (1 май 2027 = Велика събота)
+    for (const [md, n] of fixed) add(`${y}-${md}`, n);
+    for (const [d, n] of easter.concat(xmas)) add(d, n);
     const weekend = (d) => [0, 6].includes(parseYmd(d).getDay());
     const nextWork = (d) => { let x = addDays(d, 1); while (weekend(x) || h[x]) x = addDays(x, 1); return x; };
     // празник в събота/неделя → следващият работен ден е почивен (без Великден)
