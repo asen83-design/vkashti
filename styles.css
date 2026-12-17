@@ -407,3 +407,31 @@ button.grab{display:block;border:0;padding:0;cursor:pointer}
 ::placeholder{color:#656B73;opacity:1}
 .ncard footer{color:rgba(40,30,0,.8)}
 .nck.on{color:rgba(40,30,0,.72)}
+/* одинакви линейни икони вместо емоджи */
+.si{display:inline-block;vertical-align:-2px;flex:none}
+small .si,.tag .si,.ev span .si,.ncard footer .si,.nfull footer .si,.foot .si{margin-right:3px;opacity:.85}
+.pushb .bell{display:grid;place-items:center;width:40px;height:40px;border-radius:13px;background:rgba(255,138,31,.14);color:#B85A00;font-size:0}
+.pushb .x{display:grid;place-items:center}
+.sh-x{display:grid;place-items:center}
+.ak-ic{display:grid;place-items:center;width:40px;height:40px;border-radius:13px;background:rgba(18,20,23,.06);color:var(--ink2);font-size:0}
+.allc .si{vertical-align:0}
+.round-btn .si{color:var(--ink)}
+.round-btn.pinned .si{color:#5a4500}
+.pinb .si{color:currentColor}
+#tile-bb p .si{vertical-align:-2px;margin-right:2px}
+/* редактор на бележка с истински отметки */
+.ned{margin-top:10px;display:flex;flex-direction:column;gap:6px;background:#fff;border:1.5px solid rgba(18,20,23,.15);border-radius:16px;padding:8px 8px 10px;max-height:52vh;overflow:auto}
+.ned:focus-within{border-color:var(--ink);box-shadow:0 0 0 1.5px var(--ink)}
+.ned .ntb{margin:0;border:0;min-height:0;padding:6px 8px;resize:none;background:transparent;box-shadow:none!important;overflow:hidden}
+.nrow{display:flex;align-items:center;gap:8px;padding:2px 2px 2px 6px;border-radius:12px}
+.nrow:focus-within{background:rgba(18,20,23,.04)}
+.nbox{width:26px;height:26px;border-radius:8px;border:2px solid rgba(18,20,23,.42);display:grid;place-items:center;color:transparent;flex:none;position:relative}
+.nbox::before{content:"";position:absolute;inset:-9px}
+.nbox.on{background:#0B7D53;border-color:#0B7D53;color:#fff}
+.nri{flex:1;min-width:0;border:0;background:transparent;font:500 16px/1.4 var(--text);padding:8px 2px;outline:none;color:var(--ink)}
+.nrow.done .nri{text-decoration:line-through;color:var(--ink3)}
+.nrx{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;color:var(--ink3);flex:none;opacity:.6}
+.nrow:focus-within .nrx,.nrx:hover{opacity:1}
+.sheet .sh-h .pinb{margin-right:0}
+.nsheet .sh-h b{white-space:nowrap}
+.ned .ntb:focus,.ned .ntb:focus-visible{outline:none;box-shadow:none;border:0}

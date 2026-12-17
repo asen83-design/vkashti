@@ -330,8 +330,9 @@ function dayTitle(d) {
   return diff === 0 ? `ДНЕС · ${name}` : diff === 1 ? `УТРЕ · ${name}` : name;
 }
 function evRow(e) {
-  const sub = [WHO[e.person], e.created_by && !PEOPLE[e.created_by] ? `🤖 ${e.created_by}` : '', e.repeat && e.repeat !== 'none' ? `↻ ${REPEAT_EV_SHORT[e.repeat]}` : '', e.remind_min != null && cfg.sync ? `🔔 ${remindLabel(e.remind_min)}` : '']
-    .filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join('');
+  const bot = e.created_by && !PEOPLE[e.created_by];
+  const sub = [['', WHO[e.person]], ['bot', bot ? e.created_by : ''], ['repeat', e.repeat && e.repeat !== 'none' ? REPEAT_EV_SHORT[e.repeat] : ''], ['bell', e.remind_min != null && cfg.sync ? remindLabel(e.remind_min) : '']]
+    .filter((x) => x[1]).map(([ic, x]) => `<span>${ic ? si(ic, 12) : ''}${esc(x)}</span>`).join('');
   if (e.all_day) {
     return `<button class="allday" data-act="eedit" data-id="${esc(e.id)}"><i class="adot" style="background:${PCOLOR[e.person]}"></i><b>${esc(e.title)}</b><small>${sub}</small></button>`;
   }
@@ -440,7 +441,7 @@ function eventSheet(orig, day) {
     <input class="tin ev-in" id="et" aria-label="Събитие" value="${esc(raw)}" placeholder="Напр. Зъболекар @Галя петък 15:30" maxlength="140" autocomplete="off">
     <div id="eparsed">${chipsP()}</div>
     <div class="grp">За кого</div>
-    <div class="whos">${['a', 'g', 'k', 'all'].map((p) => `<button class="wc2 ${e.person === p ? 'on' : ''}" data-who="${p}">${p === 'all' ? '<i class="allc">✶</i>' : avatar(p, 'sm2')}${WHO[p]}</button>`).join('')}</div>
+    <div class="whos">${['a', 'g', 'k', 'all'].map((p) => `<button class="wc2 ${e.person === p ? 'on' : ''}" data-who="${p}">${p === 'all' ? '<i class="allc">' + si('all', 17) + '</i>' : avatar(p, 'sm2')}${WHO[p]}</button>`).join('')}</div>
     <div class="grp">Кога</div>
     <div class="chs red">${[['today', 'Днес'], ['tomorrow', 'Утре']].map(([k, l]) => `<button class="${dateKind() === k ? 'on' : ''}" data-day="${k}">${l}</button>`).join('')}
       ${dateKind() === 'date' ? `<button class="on" data-day="date">${esc(dLabel(e.date))}</button>` : '<button data-day="date">Дата…</button>'}</div>
@@ -533,7 +534,7 @@ function noteCard(n) {
   return `<article class="ncard" role="button" tabindex="0" aria-label="Бележка ${esc(n.title || String(n.body).split('\n')[0].slice(0, 40))}" style="background:${ncolor(n.color)};--r:${tilt(n.id)}deg" data-act="nopen" data-id="${esc(n.id)}">
     <i class="${n.pinned ? 'tack' : 'tape'}"></i>${n.title ? `<h2 class="nh">${esc(n.title)}</h2>` : ''}
     <div class="nbody">${noteBodyHtml(n.body, 6)}</div>
-    <footer>${checks.length ? `<span>${done}/${checks.length}</span>` : ''}<span>${esc(n.created_by && !PEOPLE[n.created_by] ? '🤖 ' + n.created_by : WHO[n.updated_by || n.created_by] || '')} · ${esc(ago(n.updated_at || n.created_at))}</span></footer>
+    <footer>${checks.length ? `<span>${done}/${checks.length}</span>` : ''}<span>${n.created_by && !PEOPLE[n.created_by] ? si('bot', 11) + esc(n.created_by) : esc(WHO[n.updated_by || n.created_by] || '')} · ${esc(ago(n.updated_at || n.created_at))}</span></footer>
   </article>`;
 }
 function notesView() {
@@ -553,45 +554,92 @@ function notesView() {
     : `<div class="empty"><b>${q ? 'Нищо не намерих' : 'Няма бележки'}</b>${q ? '' : 'Натисни + — рецепта, пароли за Wi-Fi на гости, списък за багаж. За чеклист започни реда с [ ].'}</div>`}
   <button class="fab notes" data-act="new-note" aria-label="Нова бележка">${ICON.plus}</button>`;
 }
+/* Note editor: text paragraphs stay text boxes, checklist lines become real rows with a box. */
+const CK_RE = /^\s*\[( |x|х)\]\s?/i;
+function nedBlocks(body) {
+  const out = [];
+  for (const l of String(body || '').split('\n')) {
+    if (isCheck(l)) out.push({ c: true, on: isDone(l), t: l.replace(CK_RE, '') });
+    else if (out.length && !out[out.length - 1].c) out[out.length - 1].t += '\n' + l;
+    else out.push({ c: false, t: l });
+  }
+  if (!out.length || out[0].c) out.unshift({ c: false, t: '' });
+  return out;
+}
+const nedRow = (t = '', on = false) => `<div class="nrow ${on ? 'done' : ''}"><button type="button" class="nbox ${on ? 'on' : ''}" role="checkbox" aria-checked="${on}" aria-label="Отметка">${si('check', 14)}</button><input class="nri" value="${esc(t)}" placeholder="Нещо за отметка" aria-label="Ред от списъка" autocomplete="off"><button type="button" class="nrx" aria-label="Махни реда">${si('x', 14)}</button></div>`;
+const nedText = (t = '', first = false) => `<textarea class="nta ntb" ${first ? 'id="nb" aria-label="Текст на бележката" placeholder="Текст…"' : 'aria-label="Текст" placeholder="Още текст…"'} rows="1">${esc(t)}</textarea>`;
+const nedHtml = (body) => nedBlocks(body).map((b, i) => (b.c ? nedRow(b.t, b.on) : nedText(b.t, i === 0))).join('');
+function nedValue(ned) {
+  return [...ned.children].map((el) => el.matches('textarea') ? el.value.replace(/\s+$/, '')
+    : (el.querySelector('.nri').value.trim() ? `[${el.querySelector('.nbox').classList.contains('on') ? 'x' : ' '}] ${el.querySelector('.nri').value.trim()}` : ''))
+    .filter(Boolean).join('\n');
+}
+function nedGrow(ta) { ta.style.height = 'auto'; ta.style.height = Math.max(ta.id === 'nb' && ta.parentElement.children.length === 1 ? 160 : 40, ta.scrollHeight + 2) + 'px'; }
 function noteSheet(orig) {
   const n = orig ? { ...orig } : { id: uid(), title: '', body: '', color: ['yellow', 'pink', 'blue', 'green', 'orange', 'violet'][Math.floor(Math.random() * 6)], pinned: false, created_by: cfg.me, created_at: nowIso() };
   openSheet(`<div class="nsheet">
-    <div class="sh-h"><b>${orig ? 'Бележка' : 'Нова бележка'}</b><button class="pinb ${n.pinned ? 'on' : ''}" data-pin>📌 <span>${n.pinned ? 'Закачена' : 'Закачи'}</span></button></div>
+    <div class="sh-h"><b>${orig ? 'Бележка' : 'Нова бележка'}</b><button class="pinb ${n.pinned ? 'on' : ''}" data-pin>${si('pin', 15)}<span>${n.pinned ? 'Закачена' : 'Закачи'}</span></button></div>
     <input class="tin" id="nt" aria-label="Заглавие" value="${esc(n.title)}" placeholder="Заглавие" maxlength="80" autocomplete="off">
-    <textarea class="nta" id="nb" aria-label="Текст на бележката" placeholder="Текст… За чеклист започни реда с [ ]" rows="9">${esc(n.body)}</textarea>
-    <div class="nbar"><button class="pill light sm" data-addck>+ Чеклист ред</button>
+    <div class="ned" id="ned">${nedHtml(n.body)}</div>
+    <div class="nbar"><button class="pill light sm" data-addck>+ Ред с отметка</button>
       <span class="ncols">${Object.entries(NCOLORS).map(([k, c]) => `<button class="nc ${n.color === k ? 'on' : ''}" data-col="${k}" style="background:${c}" aria-label="Цвят"></button>`).join('')}</span></div>
     ${orig ? `<p class="note">Създадена от ${esc(WHO[n.created_by] || n.created_by || '—')} · ${esc(ago(n.created_at))}</p>` : ''}
     <div class="row">${orig ? '<button class="pill danger" data-del>Изтрий</button>' : ''}<button class="pill" data-save style="flex:2">${orig ? 'Запази' : 'Добави бележката'}</button></div></div>`, (sh) => {
-    const ta = $('#nb', sh);
+    const ned = $('#ned', sh);
+    const dirty = () => { sheetDirty = true; };
+    const grow = () => ned.querySelectorAll('textarea').forEach(nedGrow);
+    const rebuild = (focusLast) => { ned.innerHTML = nedHtml(nedValue(ned)); grow(); if (focusLast) { const r = ned.querySelectorAll('.nri'); r.length && r[r.length - 1].focus(); } };
+    const addRowAfter = (el, focus = true) => {
+      el.insertAdjacentHTML('afterend', nedRow()); const r = el.nextElementSibling; if (focus) r.querySelector('.nri').focus(); dirty(); return r;
+    };
+    grow(); new MutationObserver(grow).observe(ned, { childList: true });
     if (!orig) setTimeout(() => $('#nt', sh).focus(), 50);
     sh.addEventListener('click', (e) => {
       if (e.target.closest('[data-pin]')) { n.pinned = !n.pinned; const pb = e.target.closest('[data-pin]'); pb.classList.toggle('on', n.pinned); pb.querySelector('span').textContent = n.pinned ? 'Закачена' : 'Закачи'; }
       const c = e.target.closest('[data-col]');
       if (c) { n.color = c.dataset.col; sh.querySelectorAll('[data-col]').forEach((b) => b.classList.toggle('on', b === c)); }
+      const box = e.target.closest('.nbox');
+      if (box) { const on = !box.classList.contains('on'); box.classList.toggle('on', on); box.setAttribute('aria-checked', on); box.closest('.nrow').classList.toggle('done', on); dirty(); }
+      const rx = e.target.closest('.nrx');
+      if (rx) { const row = rx.closest('.nrow'); const prev = row.previousElementSibling; row.remove(); dirty(); (prev?.querySelector?.('.nri') || prev || $('#nb', sh))?.focus(); }
       if (e.target.closest('[data-addck]')) {
-        const v = ta.value; ta.value = v + (v && !v.endsWith('\n') ? '\n' : '') + '[ ] '; ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+        const last = ned.lastElementChild;
+        if (last.matches('textarea') && last.value.trim() === '' && last.id !== 'nb') { last.insertAdjacentHTML('beforebegin', nedRow()); last.previousElementSibling.querySelector('.nri').focus(); dirty(); }
+        else addRowAfter(last);
       }
       if (e.target.closest('[data-del]')) {
         const copy = { ...orig }; deleteLocal('notes', orig.id); closeSheet(); if (route.startsWith('note/')) location.hash = 'notes';
         toast('Бележката е изтрита', 'Върни', () => upsertLocal('notes', copy));
       }
       if (e.target.closest('[data-save]')) {
-        n.title = $('#nt', sh).value.trim(); n.body = ta.value.replace(/\s+$/, '');
+        n.title = $('#nt', sh).value.trim(); n.body = nedValue(ned);
         if (!n.title && !n.body) return fieldError($('#nt', sh), 'Напиши заглавие или текст');
         n.updated_by = cfg.me; n.updated_at = nowIso();
         upsertLocal('notes', n); closeSheet();
         if (!orig) location.hash = 'note/' + encodeURIComponent(n.id);
       }
     });
-    // Enter on a checklist line continues the list
-    ta.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter') return;
-      const p = ta.selectionStart, start = ta.value.lastIndexOf('\n', p - 1) + 1, line = ta.value.slice(start, p);
-      if (!isCheck(line)) return;
-      e.preventDefault();
-      if (/^\s*\[( |x|х)\]\s*$/i.test(line)) { ta.value = ta.value.slice(0, start) + ta.value.slice(p); ta.setSelectionRange(start, start); return; }
-      ta.value = ta.value.slice(0, p) + '\n[ ] ' + ta.value.slice(p); ta.setSelectionRange(p + 5, p + 5);
+    ned.addEventListener('input', (e) => { if (e.target.matches('textarea')) nedGrow(e.target); });
+    // Lines typed as "[ ] …" in a text box turn into rows when you leave it.
+    ned.addEventListener('focusout', (e) => {
+      if (e.target.matches('textarea') && e.target.value.split('\n').some(isCheck)) setTimeout(() => { if (!ned.contains(document.activeElement) || document.activeElement.matches('textarea')) rebuild(false); }, 0);
+    });
+    ned.addEventListener('keydown', (e) => {
+      const inp = e.target.closest('.nri'); if (!inp) return;
+      const row = inp.closest('.nrow');
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (!inp.value.trim()) { // empty row + Enter: leave the list
+          const nx = row.nextElementSibling;
+          if (nx && nx.matches('textarea')) { row.remove(); nx.focus(); }
+          else { row.insertAdjacentHTML('afterend', nedText()); const t = row.nextElementSibling; row.remove(); nedGrow(t); t.focus(); }
+          dirty(); return;
+        }
+        addRowAfter(row);
+      } else if (e.key === 'Backspace' && !inp.value) {
+        e.preventDefault(); const prev = row.previousElementSibling; row.remove(); dirty();
+        const f = prev?.querySelector?.('.nri') || prev; if (f) { f.focus(); const L = f.value.length; f.setSelectionRange?.(L, L); }
+      }
     });
   });
 }
@@ -601,14 +649,14 @@ function noteView(id) {
   const checks = String(n.body || '').split('\n').filter(isCheck), done = checks.filter(isDone).length;
   return `
   <div class="hdr"><button class="round-btn" data-act="go" data-to="notes" aria-label="Назад">${ICON.back}</button><span class="sp"></span>
-    <button class="round-btn ${n.pinned ? 'pinned' : ''}" data-act="npin" data-id="${esc(n.id)}" aria-label="Закачи">📌</button>
+    <button class="round-btn ${n.pinned ? 'pinned' : ''}" data-act="npin" data-id="${esc(n.id)}" aria-label="${n.pinned ? 'Откачи' : 'Закачи'}">${si('pin', 18)}</button>
     <button class="round-btn" data-act="nedit" data-id="${esc(n.id)}" aria-label="Редактирай"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></button></div>
   <div class="nfull-wrap"><article class="nfull" style="background:${ncolor(n.color)}" data-id="${esc(n.id)}">
     <i class="${n.pinned ? 'tack' : 'tape'}"></i>
     ${n.title ? `<h2>${esc(n.title)}</h2>` : ''}
     ${checks.length ? `<div class="nprog"><span style="width:${Math.round(done / checks.length * 100)}%"></span></div><small class="nprog-t">${done} от ${checks.length}</small>` : ''}
     <div class="nbody big" data-act="nline" data-id="${esc(n.id)}">${noteBodyHtml(n.body, 9999)}</div>
-    <footer>${esc(n.created_by && !PEOPLE[n.created_by] ? '🤖 ' + n.created_by : WHO[n.created_by] || '')} · ${esc(ago(n.created_at))}${n.updated_at && n.updated_by && new Date(n.updated_at) - new Date(n.created_at) > 120e3 ? ` · промяна: ${esc(WHO[n.updated_by] || n.updated_by)} ${esc(ago(n.updated_at))}` : ''}</footer>
+    <footer>${n.created_by && !PEOPLE[n.created_by] ? si('bot', 12) + esc(n.created_by) : esc(WHO[n.created_by] || '')} · ${esc(ago(n.created_at))}${n.updated_at && n.updated_by && new Date(n.updated_at) - new Date(n.created_at) > 120e3 ? ` · промяна: ${esc(WHO[n.updated_by] || n.updated_by)} ${esc(ago(n.updated_at))}` : ''}</footer>
   </article></div>`;
 }
 /** Tick a checklist line from the opened note. */
@@ -642,6 +690,18 @@ function fixLogo(img, failed) {
 document.addEventListener('load', (e) => { if (e.target.tagName === 'IMG') fixLogo(e.target, false); }, true);
 document.addEventListener('error', (e) => { if (e.target.tagName === 'IMG') fixLogo(e.target, true); }, true);
 
+const SI = {
+  bot: '<rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 4.5V8M9.5 13.2v.6M14.5 13.2v.6M2.8 12.5v3M21.2 12.5v3"/>',
+  bell: '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.6 1.8H4.4z"/><path d="M10 21a2.2 2.2 0 0 0 4 0"/>',
+  pin: '<path d="M9 3.5h6l-1.2 5.3 3.4 3.4v2H6.8v-2l3.4-3.4z"/><path d="M12 14.2V21"/>',
+  x: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
+  warn: '<path d="M12 4l9 16H3z"/><path d="M12 10v4.2M12 17.2v.3"/>',
+  repeat: '<path d="M16.5 3.5l3 3-3 3"/><path d="M4.5 11.5V10a3.5 3.5 0 0 1 3.5-3.5h11.5"/><path d="M7.5 20.5l-3-3 3-3"/><path d="M19.5 12.5V14a3.5 3.5 0 0 1-3.5 3.5H4.5"/>',
+  off: '<path d="M4 4l16 16"/><path d="M8.5 5.6A7 7 0 0 1 19 12c0 1.3-.4 2.6-1 3.6M5.3 8.3A7 7 0 0 0 15.8 18"/>',
+  all: '<circle cx="9" cy="9" r="3"/><circle cx="16.5" cy="10" r="2.4"/><path d="M3.8 19a5.2 5.2 0 0 1 10.4 0M14.5 18.5a4 4 0 0 1 6.5-2"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+};
+const si = (n, size = 14) => `<svg class="si" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${SI[n]}</svg>`;
 const ICON = {
   tasks: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7l2.2 2.2L10 5.5M13 7.5h7M4 15l2.2 2.2L10 13.5M13 15.5h7"/></svg>',
   shop: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8h14l-1.3 10.2a2 2 0 0 1-2 1.8H8.3a2 2 0 0 1-2-1.8z"/><path d="M9 8V6.5a3 3 0 0 1 6 0V8"/></svg>',
@@ -701,7 +761,7 @@ function homeView() {
 }
 
 function syncLabel() {
-  return { local: 'Само на това устройство', online: '<i class="dot ok"></i>Синхронизирано', offline: '○ Без връзка — ще се синхронизира', error: '⚠ Грешка при синхронизация' }[syncState];
+  return { local: 'Само на това устройство', online: '<i class="dot ok"></i>Синхронизирано', offline: si('off', 12) + ' Без връзка — ще се синхронизира', error: si('warn', 12) + ' Грешка при синхронизация' }[syncState];
 }
 function paintSync() { const f = $('.foot'); if (f) f.innerHTML = syncLabel(); }
 
@@ -740,10 +800,11 @@ function shopView() {
 
 function itemRow(i) {
   const by = PEOPLE[i.added_by];
-  const sub = [i.note, i.done ? `${PEOPLE[i.done_by]?.name || (i.done_by ? '🤖 ' + i.done_by : '')} · ${ago(i.done_at)}` : (by && i.added_by !== cfg.me ? `${by.name} · ${ago(i.created_at)}` : !by && i.added_by ? `🤖 ${i.added_by} · ${ago(i.created_at)}` : '')].filter(Boolean).join(' · ');
+  const botIc = (w) => (w && !PEOPLE[w] ? si('bot', 11) : '');
+  const sub = [i.note && esc(i.note), i.done ? `${botIc(i.done_by)}${esc(PEOPLE[i.done_by]?.name || i.done_by || '')} · ${esc(ago(i.done_at))}` : (by && i.added_by !== cfg.me ? `${esc(by.name)} · ${esc(ago(i.created_at))}` : !by && i.added_by ? `${botIc(i.added_by)}${esc(i.added_by)} · ${esc(ago(i.created_at))}` : '')].filter(Boolean).join(' · ');
   return `<div class="it ${i.done ? 'done' : ''}">
     <button class="box ${i.done ? 'ck' : ''}" data-act="check" data-id="${esc(i.id)}" aria-label="${i.done ? 'Върни' : 'Купено'}: ${esc(i.name)}"></button>
-    <button class="nm" data-act="edit" data-id="${esc(i.id)}" style="text-align:left"><span>${esc(i.name)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}</button>
+    <button class="nm" data-act="edit" data-id="${esc(i.id)}" style="text-align:left"><span>${esc(i.name)}</span>${sub ? `<small>${sub}</small>` : ''}</button>
     ${i.qty ? `<span class="qty">${esc(i.qty)}</span>` : ''}
     ${i.added_by && i.added_by !== cfg.me ? avatar(i.added_by, 'xs') : ''}
   </div>`;
@@ -779,8 +840,8 @@ function taskRow(t, now) {
   const st = taskState(t, now);
   const tags = [];
   if (st !== 'done' && t.due_date) tags.push(`<span class="tag ${st === 'late' ? 'late' : 'when'}">${esc(dueLabel(t, now))}</span>`);
-  if (t.repeat && t.repeat !== 'none') tags.push(`<span class="tag when">↻ ${REPEAT_SHORT[t.repeat]}</span>`);
-  if (t.created_by && !PEOPLE[t.created_by] && st !== 'done') tags.push(`<span class="tag bot">🤖 ${esc(t.created_by)}</span>`);
+  if (t.repeat && t.repeat !== 'none') tags.push(`<span class="tag when">${si('repeat', 11)}${REPEAT_SHORT[t.repeat]}</span>`);
+  if (t.created_by && !PEOPLE[t.created_by] && st !== 'done') tags.push(`<span class="tag bot">${si('bot', 11)}${esc(t.created_by)}</span>`);
   if (st !== 'done') {
     if (t.assignee && t.assignee !== cfg.me) tags.push(`<span class="tag who ${t.assignee === 'all' ? 'c-all' : PEOPLE[t.assignee]?.cls || ''}">${esc(WHO[t.assignee] || '')}</span>`);
     if (t.created_by && PEOPLE[t.created_by] && t.created_by !== cfg.me) tags.push(`<span class="tag from">от ${esc(WHO[t.created_by])}</span>`);
@@ -804,7 +865,7 @@ function taskSheet(orig) {
     <input class="tin" id="tt" aria-label="Задача" value="${esc(t.title)}" placeholder="Какво трябва да се направи?" maxlength="140" autocomplete="off">
     <div class="hintx">Напиши @ и име, за да отбележиш някого</div>
     <div class="grp">За кого</div>
-    <div class="whos">${['a', 'g', 'k', 'all'].map((p) => `<button class="wc2 ${t.assignee === p ? 'on' : ''}" data-who="${p}">${p === 'all' ? '<i class="allc">✶</i>' : avatar(p, 'sm2')}${WHO[p]}</button>`).join('')}</div>
+    <div class="whos">${['a', 'g', 'k', 'all'].map((p) => `<button class="wc2 ${t.assignee === p ? 'on' : ''}" data-who="${p}">${p === 'all' ? '<i class="allc">' + si('all', 17) + '</i>' : avatar(p, 'sm2')}${WHO[p]}</button>`).join('')}</div>
     <div class="grp">Срок</div>
     <div class="chs">${[['none', 'Без срок'], ['today', 'Днес'], ['tomorrow', 'Утре'], ['week', 'Тази седмица'], ['date', 'Дата…']]
       .map(([k, l]) => `<button class="${(t.dueOpen && k === 'date' && !t.due_date) || (!(t.dueOpen && !t.due_date) && dueKind() === k) ? 'on' : ''}" data-due="${k}">${l}</button>`).join('')}</div>
@@ -875,7 +936,7 @@ let sheetLocked = false, sheetDirty = false, sheetReturn = null;
 function openSheet(html, onMount, locked = false) {
   if (!$('#sheet-root').innerHTML) sheetReturn = document.activeElement;
   sheetLocked = false; sheetDirty = false; $('#sheet-root').innerHTML = ''; sheetLocked = locked;
-  $('#sheet-root').innerHTML = `<div class="scrim" ${locked ? '' : 'data-act="dismiss-sheet"'}></div><div class="sheet" role="dialog" aria-modal="true" tabindex="-1">${locked ? '<div class="grab"></div>' : '<button class="grab" data-act="dismiss-sheet" aria-label="Затвори"></button><button class="sh-x" data-act="dismiss-sheet" aria-label="Затвори">✕</button>'}${html}</div>`;
+  $('#sheet-root').innerHTML = `<div class="scrim" ${locked ? '' : 'data-act="dismiss-sheet"'}></div><div class="sheet" role="dialog" aria-modal="true" tabindex="-1">${locked ? '<div class="grab"></div>' : '<button class="grab" data-act="dismiss-sheet" aria-label="Затвори"></button><button class="sh-x" data-act="dismiss-sheet" aria-label="Затвори">' + si('x', 16) + '</button>'}${html}</div>`;
   const sh = $('.sheet');
   const h = sh.querySelector('.sh-h b, h2'); if (h) { h.id = 'sheet-title'; sh.setAttribute('aria-labelledby', 'sheet-title'); }
   sh.addEventListener('input', () => { sheetDirty = true; });
@@ -1190,9 +1251,9 @@ function pushBanner() {
   if (st === 'on' || st === 'unsupported' || st === 'local' || cfg.pushHide) return '';
   const txt = st === 'ios-install' ? 'Добави Вкъщи на началния екран, за да получаваш напомняния'
     : st === 'denied' ? 'Разреши ги от настройките на браузъра за този сайт (иконката до адреса → Известия).' : 'Получавай напомняния и нови задачи';
-  return `<section class="card pushb"><span class="bell">🔔</span><div class="pb-t"><b>${st === 'denied' ? 'Известията са спрени' : 'Включи известия'}</b><small>${txt}</small></div>
+  return `<section class="card pushb"><span class="bell">${si('bell', 22)}</span><div class="pb-t"><b>${st === 'denied' ? 'Известията са спрени' : 'Включи известия'}</b><small>${txt}</small></div>
     ${st === 'denied' ? '' : `<button class="pill sm" data-act="push-on">${st === 'ios-install' ? 'Как?' : 'Включи'}</button>`}
-    <button class="x" data-act="push-hide" aria-label="Скрий">✕</button></section>`;
+    <button class="x" data-act="push-hide" aria-label="Скрий">${si('x', 14)}</button></section>`;
 }
 
 // ================= AI agents (MCP) =================
@@ -1222,7 +1283,7 @@ async function agentsSheet() {
   openSheet(`<div class="sh-h"><b>AI агенти</b></div>
     <p class="note">Агентите (напр. Blue Boy в Muse) виждат и добавят задачи, събития, бележки и покупки. Всеки агент има свой ключ, който може да спреш по всяко време.</p>
     ${keys.length ? `<section class="card ak-list">${keys.map((k, i) => `${i ? '<div class="sep"></div>' : ''}<div class="ak">
-      <span class="ak-ic">🤖</span><div class="ak-t"><b>${esc(k.name)}</b><small>${k.scope === 'write' ? 'Чете и пише' : 'Само чете'} · …${esc(k.key_hint || '')} · ${k.last_used ? 'ползван ' + esc(ago(k.last_used)) : 'още не е ползван'}</small></div>
+      <span class="ak-ic">${si('bot', 22)}</span><div class="ak-t"><b>${esc(k.name)}</b><small>${k.scope === 'write' ? 'Чете и пише' : 'Само чете'} · …${esc(k.key_hint || '')} · ${k.last_used ? 'ползван ' + esc(ago(k.last_used)) : 'още не е ползван'}</small></div>
       <button class="pill danger sm" data-revoke="${esc(k.id)}">Спри</button></div>`).join('')}</section>` : '<p class="note">Още няма свързани агенти.</p>'}
     <div class="grp" style="margin-top:20px">Нов агент</div>
     <div class="fld"><label for="an">Име</label><input id="an" value="${keys.some((k) => k.name === 'Blue Boy') ? '' : 'Blue Boy'}" maxlength="30" placeholder="напр. GPT Astra"></div>
@@ -1312,7 +1373,7 @@ function agentCardHtml() {
   const bb = keys.find((k) => k.name === 'Blue Boy') || keys[0];
   const name = bb ? bb.name : 'Blue Boy';
   const status = !agentInfo ? '' : bb ? (bb.last_used ? '<span class="tag-on">● свързан</span>' : '<span class="tag-soon">ключ създаден — чака Muse</span>') : '<span class="tag-soon">не е свързан</span>';
-  const line = last ? `🤖 Последно добави ${esc(last.what)} · ${esc(ago(last.at))}`
+  const line = last ? `${si('bot', 13)} Последно добави ${esc(last.what)} · ${esc(ago(last.at))}`
     : bb ? (bb.last_used ? `Последно четене ${esc(ago(bb.last_used))}. Още не е добавял нищо.` : 'Прати съобщението в Muse и постави ключа, за да се свърже.')
     : agentInfo ? 'Натисни, за да свържеш Blue Boy (Muse) със задачите, календара, бележките и пазаруването.' : 'Зареждам…';
   return `<h2 class="th">${esc(name)}${status}${keys.length > 1 ? `<span class="tag-soon">+${keys.length - 1}</span>` : ''}</h2><p>${line}</p>`;
